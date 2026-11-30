@@ -646,7 +646,7 @@ function WhoGetsBlamed({ data }: { data: StatsT }) {
   const rows = src.rows.map((r) => ({ ...r, label: typeof r.key === "number" ? `Window ${r.key}` : String(r.key) }));
   const max = Math.max(1, ...rows.flatMap((r) => [r.bozo, r.expected]));
   return (
-    <Section title="Who Gets Blamed" right={<span className="text-xs text-muted">{first.bets} votes with losers at different times</span>}>
+    <Section title="Who Gets Blamed" right={<span className="text-xs text-muted">{first.bets} split votes</span>}>
       {f && (
         <div className="card p-3.5 mb-2">
           <div className="text-[11px] uppercase tracking-wider text-muted font-semibold">First to lose</div>
