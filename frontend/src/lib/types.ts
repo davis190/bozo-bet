@@ -172,6 +172,12 @@ export interface PlayerStats extends RecordOut {
   crowd: { up: number; down: number; neutral: number; unknown: number };
 }
 
+/** Voted bozos by when their leg was played vs. what random voting among that bet's losers would give. */
+export interface BozoBy<K> {
+  bets: number;
+  rows: { key: K; losers: number; bozo: number; expected: number }[];
+}
+
 export interface Stats {
   range?: { from?: string | null; to?: string | null; kind: "bozo" | "side" };
   group: {
@@ -180,6 +186,10 @@ export interface Stats {
     biggestPayout: { betId: string; date: string; payout: number } | null;
     closest: { betId: string; date: string; title?: string; record?: string; losers: number } | null;
     noPayer: number; // settled bets with nobody recorded as paying (bozoId)
+    records: Record<string, Record<string, number>>; // leg count -> "W-L" -> bets
+    bozoByWindow: BozoBy<number>;
+    bozoByFirstLoss: BozoBy<"First loss" | "Later loss">;
+    bozoBySlot: BozoBy<string>;
     legs: RecordOut;
     bySlot: Record<string, RecordOut>;
     heartbreaks: { betId: string; date: string; playerId: string; text: string; margin: number; game?: string }[];

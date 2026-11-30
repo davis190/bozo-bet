@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ScoutingCard } from "../components/ScoutingCard";
 import { useApi } from "../lib/api";
@@ -12,7 +12,20 @@ const SPLIT_LABELS: Record<string, string> = {
   sport: "By sport", market: "By market", subject: "Team / player / game", oddsBucket: "By odds",
   slot: "By time slot", favDog: "Favorite vs dog", homeAway: "Home vs road", propType: "Prop type",
   position: "Position", divisional: "Divisional game", venue: "Dome vs outdoors", seasonPhase: "Season phase",
-  decidedWhen: "When it was decided", dayOfWeek: "Day of week",
+  dayOfWeek: "Day of week",
+};
+
+// Splits whose labels aren't self-explanatory
+const SPLIT_HELP: Record<string, string> = {
+  divisional: "NFL only: a game between two teams in the same division (Cowboys–Eagles, Bears–Packers). Division rivals play each other twice a season. “no” = any other NFL game.",
+  slot: "When the game kicked off (Central). NFL uses the usual slots: early window (Sunday before 2 PM), late window, SNF, MNF, TNF and holidays. Other sports are day or night (6 PM or later).",
+  subject: "What the leg was on: a team (moneyline, spread, team total), a player prop, or the whole game (game total).",
+  oddsBucket: "Your legs grouped by their price, from heavy favorites to long shots.",
+  favDog: "Whether the side you took was the betting favorite or the underdog in that game.",
+  homeAway: "Whether the team you backed (or your player's team) was at home or on the road. Neutral-site games are left out.",
+  venue: "Whether the game was played indoors (dome or closed roof) or outside.",
+  seasonPhase: "NFL: early season (weeks 1–6), mid season (7–12), late season, playoffs. Other sports: the month the game was played.",
+  propType: "Player props by the stat: passing yards, receptions, anytime TD and so on.",
 };
 
 export default function PlayerPage() {
@@ -76,7 +89,7 @@ export default function PlayerPage() {
           </div>
 
           {Object.entries(s.splits).map(([key, vals]) => (
-            <Splits key={key} title={SPLIT_LABELS[key] ?? key} vals={vals} />
+            <Splits key={key} title={SPLIT_LABELS[key] ?? key} help={SPLIT_HELP[key]} vals={vals} />
           ))}
           {!("slot" in s.splits) && (
             <div className="card p-4 mt-6 text-sm text-ink-2">🧪 Time-slot, home/road, favorite/dog, prop-type and bad-beat splits appear once the historical legs are enriched.</div>
@@ -87,11 +100,17 @@ export default function PlayerPage() {
   );
 }
 
-function Splits({ title, vals }: { title: string; vals: Record<string, RecordOut> }) {
+function Splits({ title, help, vals }: { title: string; help?: string; vals: Record<string, RecordOut> }) {
+  const [open, setOpen] = useState(false);
   const rows = Object.entries(vals).filter(([, r]) => r.w + r.l + r.p > 0);
   if (!rows.length) return null;
+  const info = help && (
+    <button onClick={() => setOpen(!open)} aria-expanded={open} aria-label={open ? `Hide what ${title} means` : `What does ${title} mean?`}
+      className="w-8 h-8 -my-2 grid place-items-center rounded-full text-muted hover:text-ink text-sm">{open ? "✕" : "ⓘ"}</button>
+  );
   return (
-    <Section title={title}>
+    <Section title={title} right={info}>
+      {open && <p className="text-xs text-ink-2 leading-snug px-1 mb-2">{help}</p>}
       <div className="card divide-y divide-[var(--border)]">
         {rows.map(([k, r]) => (
           <div key={k} className="p-3 flex items-center gap-3 text-sm">

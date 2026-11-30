@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis, ReferenceLine } from "recharts";
+import { Bar, BarChart, CartesianGrid, Cell, LabelList, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis, ReferenceLine } from "recharts";
 import { useApi } from "../lib/api";
 import { fmtDate, fmtMoney, fmtOdds, fmtPct, fmtSigned, record } from "../lib/format";
 import { useSession } from "../lib/session";
@@ -126,7 +126,7 @@ export default function Stats() {
       {header}
 
       <div className="grid grid-cols-2 gap-2 mt-3">
-        <Stat info="parlaysHit" label="Parlays hit" value={`${g.hits}/${g.parlays}`} sub={`${fmtPct(g.hitRate, 1)} · odds said ${fmtPct(g.expectedHitRate, 1)}`} />
+        <Stat info="parlaysHit" label="Parlays hit" value={`${g.hits}/${g.parlays}`} sub={<>{fmtPct(g.hitRate, 1)} · odds said {fmtPct(g.expectedHitRate, 1)}<br />legs {record(g.legs)}</>} />
         <Stat info="curseMeter" label="Curse meter" value={cursed == null ? "—" : cursed < 0 ? "CURSED" : "Blessed"} sub={cursed == null ? "" : `${fmtSigned(cursed * 100)} pts vs expected`} />
         <Stat info="oneLegAway" label="One leg away" value={g.nearMisses} sub="parlays killed by a single leg" />
         <Stat info="groupPnl" label="Group P&L" value={fmtMoney(g.paidOut - g.spent)} sub={`${fmtMoney(g.spent)} in · ${fmtMoney(g.paidOut)} out`} />
@@ -186,10 +186,12 @@ export default function Stats() {
 
       <SoleAssassins rows={data.players} players={players} />
       <Heartbreak data={data} players={players} />
+      <RecordChart data={data} />
       <SlotSplits data={data} />
       <AboveFiveHundred data={data} players={players} />
       <WallOfShame data={data} players={players} />
       <VoteMatrix data={data} players={players} />
+      <WhoGetsBlamed data={data} />
 
       <Section title="Glossary">
         <Glossary title="Every stat, explained" keys={Object.keys(GLOSSARY) as TermKey[]} />
@@ -258,6 +260,7 @@ function SideStats({ data, players }: { data: StatsT; players: Record<string, Pl
       </Section>
 
       <Heartbreak data={data} players={players} />
+      <RecordChart data={data} />
 
       <Section title="Recent side bets">
         <div className="card divide-y divide-[var(--border)]">
@@ -578,6 +581,114 @@ function DroughtStrip({ droughts, currentBozoId }: { droughts: Record<string, Dr
           );
         })}
       </div>
+    </Section>
+  );
+}
+
+/** How often each final record happened, for one parlay size at a time (a 5-1 and a 6-1 aren't the same week). */
+function RecordChart({ data }: { data: StatsT }) {
+  const sizes = Object.entries(data.group.records ?? {}).filter(([n]) => Number(n) > 1)
+    .map(([n, c]) => ({ n: Number(n), total: Object.values(c).reduce((a, b) => a + b, 0), c }));
+  const busiest = [...sizes].sort((a, b) => b.total - a.total)[0]?.n;
+  const [pick, setPick] = useState<number | null>(null);
+  const size = sizes.find((x) => x.n === pick) ?? sizes.find((x) => x.n === busiest);
+  if (!size) return null;
+  // Every W-L the size allows, best first, so the shape reads even where a record never happened; push records only if they did
+  const plain = Array.from({ length: size.n + 1 }, (_, i) => `${size.n - i}-${i}`);
+  const pushes = Object.keys(size.c).filter((r) => !plain.includes(r))
+    .sort((a, b) => Number(b.split("-")[0]) - Number(a.split("-")[0]) || a.localeCompare(b));
+  const order = [...plain, ...pushes].sort((a, b) => Number(b.split("-")[0]) - Number(a.split("-")[0]) || a.split("-").length - b.split("-").length);
+  const rows = order.map((r) => ({ r, n: size.c[r] ?? 0, hit: r.split("-")[1] === "0" }));
+  return (
+    <Section title="Final Records" right={<span className="text-xs text-muted">{size.total} bets with {size.n} legs</span>}>
+      {sizes.length > 1 && (
+        <div className="flex gap-1.5 overflow-x-auto pb-2 no-scrollbar" role="tablist" aria-label="Legs in the parlay">
+          {sizes.map((x) => (
+            <button key={x.n} role="tab" aria-selected={x.n === size.n} onClick={() => setPick(x.n)}
+              className={`chip !py-1.5 !px-3 whitespace-nowrap shrink-0 ${x.n === size.n ? "bg-ink text-bg" : "bg-surface-2 text-ink-2"}`}>
+              {x.n} legs <span className="opacity-60 ml-1">{x.total}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="card p-3">
+        <div className="h-52">
+          <ResponsiveContainer>
+            <BarChart data={rows} margin={{ top: 18, right: 4, bottom: 0, left: -28 }} barCategoryGap="18%">
+              <CartesianGrid stroke="var(--grid)" vertical={false} />
+              <XAxis dataKey="r" tick={{ fill: "var(--muted)", fontSize: 11 }} axisLine={{ stroke: "var(--grid)" }} tickLine={false} interval={0} />
+              <YAxis allowDecimals={false} tick={{ fill: "var(--muted)", fontSize: 11 }} axisLine={false} tickLine={false} />
+              <Tooltip cursor={{ fill: "var(--surface-2)" }}
+                contentStyle={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 12, fontSize: 12 }}
+                labelStyle={{ color: "var(--ink)", fontWeight: 700 }} itemStyle={{ color: "var(--ink-2)" }}
+                formatter={(v) => [`${v} bet${v === 1 ? "" : "s"} · ${fmtPct(Number(v) / size.total)}`, ""]} separator="" />
+              <Bar dataKey="n" radius={[4, 4, 0, 0]} isAnimationActive={false}>
+                {rows.map((x) => <Cell key={x.r} fill={x.hit ? "var(--good)" : "var(--ink-2)"} />)}
+                <LabelList dataKey="n" position="top" fill="var(--muted)" fontSize={11} formatter={(v) => (v ? String(v) : "")} />
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+        <p className="text-xs text-muted mt-1">Green = cashed. Reloads are left out; their record only covers the legs before the roll.</p>
+      </div>
+    </Section>
+  );
+}
+
+/** Does the group pin it on whoever lost first? Voted bozos by when their leg played, against random voting
+ * among that bet's losers. Only votes where the losers played at different times count. */
+function WhoGetsBlamed({ data }: { data: StatsT }) {
+  const [view, setView] = useState<"window" | "slot">("window");
+  const first = data.group.bozoByFirstLoss;
+  if (!first?.bets) return null;
+  const f = first.rows.find((r) => r.key === "First loss");
+  const src = view === "slot" ? data.group.bozoBySlot : data.group.bozoByWindow;
+  const rows = src.rows.map((r) => ({ ...r, label: typeof r.key === "number" ? `Window ${r.key}` : String(r.key) }));
+  const max = Math.max(1, ...rows.flatMap((r) => [r.bozo, r.expected]));
+  return (
+    <Section title="Who Gets Blamed" right={<span className="text-xs text-muted">{first.bets} votes with losers at different times</span>}>
+      {f && (
+        <div className="card p-3.5 mb-2">
+          <div className="text-[11px] uppercase tracking-wider text-muted font-semibold">First to lose</div>
+          <div className="font-display text-2xl tabular mt-0.5">{f.bozo} of {first.bets} votes <span className="text-ink-2 text-base">({fmtPct(f.bozo / first.bets)})</span></div>
+          <div className="text-xs text-ink-2 mt-0.5">
+            went to someone whose leg lost in the first losing window. Random voting among the losers would give about {Math.round(f.expected)} ({fmtPct(f.expected / first.bets)}).
+            {f.expected > 0 && ` That's ${(f.bozo / f.expected).toFixed(1)}× random.`}
+          </div>
+        </div>
+      )}
+      <div className="flex gap-1.5 pb-2" role="tablist" aria-label="Group games by">
+        {([["window", "Bet's own windows"], ["slot", "NFL slots"]] as const).map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={view === k} onClick={() => setView(k)}
+            className={`chip !py-1.5 !px-3 whitespace-nowrap ${view === k ? "bg-ink text-bg" : "bg-surface-2 text-ink-2"}`}>{label}</button>
+        ))}
+      </div>
+      {!src.bets ? (
+        <div className="card p-4 text-sm text-ink-2">Not enough votes yet.</div>
+      ) : (
+        <div className="card divide-y divide-[var(--border)]">
+          {rows.map((r) => (
+            <div key={r.label} className="p-3 text-sm" title={`${r.losers} losing legs in this window`}>
+              <div className="flex items-baseline gap-2">
+                <div className="flex-1 min-w-0 font-semibold truncate">{r.label}</div>
+                <div className="tabular whitespace-nowrap"><b>{r.bozo}</b> <span className="text-muted">bozo · {r.expected.toFixed(1)} if random</span></div>
+                <div className="w-12 text-right tabular font-bold" style={{ color: r.bozo >= r.expected ? "var(--critical)" : "var(--good)" }}>
+                  {r.expected ? `${(r.bozo / r.expected).toFixed(1)}×` : "—"}
+                </div>
+              </div>
+              <div className="relative h-2 mt-1.5 rounded-full bg-surface-2" aria-hidden>
+                <div className="absolute inset-y-0 left-0 rounded-full bg-[var(--ink-2)]" style={{ width: `${(r.bozo / max) * 100}%` }} />
+                <div className="absolute -inset-y-1 w-0.5 rounded bg-[var(--accent)]" style={{ left: `calc(${(r.expected / max) * 100}% - 1px)` }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <p className="text-xs text-muted mt-2 px-1">
+        {view === "window"
+          ? "Window 1 is the bet's earliest game plus anything kicking off within an hour of it, then the next group, and so on. If nobody took a noon game, the afternoon slate is window 1."
+          : "NFL legs only, by the standard Sunday slots."} Bar = times voted bozo; red tick = what random voting would give. Above 1× means that window gets blamed more than its share.
+      </p>
     </Section>
   );
 }

@@ -533,3 +533,18 @@ def test_side_stats_stay_separate_and_count_bets_played():
     assert s["group"]["parlays"] == 2 and s["group"]["noPayer"] == 1
     assert by["p1"]["bets"] == 2 and by["p3"]["bets"] == 1 and by["p3"]["l"] == 1  # the bozo leg isn't counted
     assert s["group"]["closest"]["betId"] == "2026-01-03-s1" and s["group"]["closest"]["losers"] == 1
+
+
+def test_windows_are_relative_to_the_bet_and_bozo_by_window_beats_random():
+    def leg(pid, start, result):
+        return {"playerId": pid, "text": pid, "result": result, "enrichment": {"start": start}}
+    # nobody took the noon games: the 2:05 game is window 1, 3:05 is within the hour so it shares it, SNF is window 2
+    legs = [leg("p1", "2026-11-01T20:05Z", "L"), leg("p2", "2026-11-01T21:05Z", "W"), leg("p3", "2026-11-02T01:20Z", "L")]
+    assert stats.windows(legs) == {"p1": 1, "p2": 1, "p3": 2}
+    bet = {"id": "2026-11-01-1", "date": "2026-11-01", "kind": "bozo", "status": "CLOSED", "result": "L",
+           "record": "1-2", "nextBozoId": "p1", "nextBozoMethod": "voted", "legs": legs}
+    g = stats.compute([bet], [{"id": p, "slot": i} for i, p in enumerate(("p1", "p2", "p3"), 1)])["group"]
+    assert g["bozoByWindow"] == {"bets": 1, "rows": [{"key": 1, "losers": 1, "bozo": 1, "expected": 0.5},
+                                                    {"key": 2, "losers": 1, "bozo": 0, "expected": 0.5}]}
+    assert g["bozoByFirstLoss"]["rows"][0] == {"key": "First loss", "losers": 1, "bozo": 1, "expected": 0.5}
+    assert g["records"] == {"3": {"1-2": 1}}

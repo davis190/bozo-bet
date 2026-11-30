@@ -75,7 +75,7 @@ def derive(spec, s, live):
         p = _find_player(s["players"], spec.get("player", ""))
         side = (p or {}).get("_team") or side
     e = {
-        "eventId": s["id"], "league": s["league"], "game": " vs ".join(abbrs), "teams": [side] if side else abbrs,
+        "eventId": s["id"], "league": s["league"], "start": s.get("start"), "game": " vs ".join(abbrs), "teams": [side] if side else abbrs,
         "kind": spec.get("kind"), "propType": spec.get("statLabel") if spec.get("kind") == "player_stat" else None,
         "dayOfWeek": local.strftime("%A") if local else None,
         "slot": (nfl_slot(local, s.get("seasonType")) if sport == "NFL" else ("Night" if local.hour >= 18 else "Day")) if local else None,

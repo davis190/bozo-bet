@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 
-from . import odds
+from . import games, odds
 from .bets import counted_legs, votes_revealed
 from .util import today_ct
 
@@ -19,7 +19,6 @@ SPLITS = {
     "divisional": ("enrichment", "divisional"),
     "venue": ("enrichment", "venue"),
     "seasonPhase": ("enrichment", "seasonPhase"),
-    "decidedWhen": ("enrichment", "decidedWhen"),
     "oddsBucket": (None, None),
     "dayOfWeek": ("enrichment", "dayOfWeek"),
 }
@@ -113,6 +112,55 @@ def _streaks(results):
     return {"current": f"{cur_kind}{cur}" if cur_kind else None, "longestW": best["W"], "longestL": best["L"]}
 
 
+WINDOW = timedelta(hours=1)  # games kicking off within an hour of a window's first game share it
+
+
+def windows(legs):
+    """{playerId: 1, 2, …}: the bet's games grouped by kickoff. Window 1 is the earliest game the bet has plus
+    anything within an hour of it, so a bet with no noon games starts its first window in the afternoon."""
+    kicks = sorted((k, l["playerId"]) for l in legs
+                   if (k := games.parse_iso((l.get("enrichment") or {}).get("start") or (l.get("live") or {}).get("start"))))
+    out, n, anchor = {}, 0, None
+    for k, pid in kicks:
+        if anchor is None or k - anchor > WINDOW:
+            n, anchor = n + 1, k
+        out[pid] = n
+    return out
+
+
+class BozoBy:
+    """Who got voted bozo, by when their leg was played, against what random voting among the losers would give.
+    Only voted bets whose losers played at different times tell us anything."""
+
+    def __init__(self):
+        self.rows = defaultdict(lambda: {"losers": 0, "bozo": 0, "expected": 0.0})
+        self.bets = 0
+
+    def add(self, keys, losers, bozo):
+        ks = [keys.get(pid) for pid in losers]
+        if bozo not in losers or None in ks or len(set(ks)) < 2:
+            return
+        self.bets += 1
+        for k in ks:
+            self.rows[k]["losers"] += 1
+            self.rows[k]["expected"] += 1 / len(ks)
+        self.rows[keys[bozo]]["bozo"] += 1
+
+    def out(self, order=None):
+        keys = sorted(self.rows, key=order) if order else sorted(self.rows, key=lambda k: -self.rows[k]["losers"])
+        return {"bets": self.bets, "rows": [{"key": k, "losers": r["losers"], "bozo": r["bozo"], "expected": round(r["expected"], 2)}
+                                            for k in keys for r in [self.rows[k]]]}
+
+
+def _record_key(b, legs):
+    """Normalized "W-L" / "W-L-P" and the number of legs it covers."""
+    rec = [int(x) for x in str(b.get("record") or "").split("-") if x.isdigit()]
+    if len(rec) not in (2, 3):
+        rec = [sum(1 for l in legs if l.get("result") == r) for r in "WLP"]
+    w, l, p = (rec + [0])[:3]
+    return w + l + p, f"{w}-{l}" + (f"-{p}" if p else "")
+
+
 def in_range(b, frm, to):
     return (not frm or b["date"] >= frm) and (not to or b["date"] <= to)
 
@@ -133,6 +181,8 @@ def compute(bets, players, frm=None, to=None, kind="bozo", emoji_kinds=None):
     group = {"parlays": 0, "hits": 0, "nearMisses": 0, "xHits": 0.0, "xHitsN": 0, "spent": 0.0, "paidOut": 0.0,
              "biggestPayout": None, "legs": Rec(), "bySize": Counter(), "closest": None, "noPayer": 0}
     timeline = []
+    by_window, by_first, by_slot = BozoBy(), BozoBy(), BozoBy()
+    records = defaultdict(Counter)  # leg count -> record -> bets
 
     for b in bets:
         legs = counted_legs(b)
@@ -154,6 +204,9 @@ def compute(bets, players, frm=None, to=None, kind="bozo", emoji_kinds=None):
                 group["nearMisses"] += 1
             if not b.get("bozoId"):
                 group["noPayer"] += 1
+            size, rec = _record_key(b, legs)
+            if size and b.get("outcome") != "reload":  # a reload's record is only the legs that ran before it rolled
+                records[size][rec] += 1
             # Closest call: the miss with the fewest losing legs; ties go to the newest
             c = group["closest"]
             if b.get("result") != "W" and losers and (not c or len(losers) <= c["losers"]):
@@ -174,6 +227,14 @@ def compute(bets, players, frm=None, to=None, kind="bozo", emoji_kinds=None):
         nb, how = b.get("nextBozoId"), b.get("nextBozoMethod")
         if nb in per and how in ("voted", "auto", "reload"):
             per[nb][how] += 1
+        if how == "voted":
+            win = windows(legs)
+            by_window.add(win, losers, nb)
+            # first window anyone lost in vs later ones, whatever window number that was
+            lost = [win[p] for p in losers if p in win]
+            by_first.add({p: ("First loss" if w == min(lost) else "Later loss") for p, w in win.items()} if lost else {}, losers, nb)
+            nfl = {l["playerId"]: (l.get("enrichment") or {}).get("slot") for l in legs if (l.get("parsed") or {}).get("sport") == "NFL"}
+            by_slot.add({p: v for p, v in nfl.items() if v}, losers, nb)
         if b.get("outcome") == "single" and losers and losers[0] in per:
             per[losers[0]]["soleKiller"] += 1
             per[losers[0]]["leftOnTable"] += float(b.get("toWin") or 0)
@@ -270,6 +331,10 @@ def compute(bets, players, frm=None, to=None, kind="bozo", emoji_kinds=None):
             "spent": round(g["spent"], 2), "paidOut": round(g["paidOut"], 2),
             "biggestPayout": g["biggestPayout"],
             "closest": g["closest"], "noPayer": g["noPayer"],
+            "records": {str(n): dict(c.most_common()) for n, c in sorted(records.items())},
+            "bozoByWindow": by_window.out(order=lambda k: k),
+            "bozoByFirstLoss": by_first.out(order=lambda k: k != "First loss"),
+            "bozoBySlot": by_slot.out(),
             "legs": g["legs"].out(),
             "bySlot": {k: r.out() for k, r in sorted(group_slots.items(), key=lambda x: -(x[1].w + x[1].l))},
             # closest losses in the last 12 months (margin is negative = missed by that much); ties: newest first
