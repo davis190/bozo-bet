@@ -19,7 +19,10 @@ export function ScoutingCard({ s, mine }: { s: Scouting; mine: boolean }) {
       <div className="flex items-center justify-between gap-2">
         <div className="text-[11px] uppercase tracking-[0.18em] text-muted font-bold">🧠 Scouting report</div>
         <div className="flex items-center gap-1.5 text-[11px] text-ink-2" title="How much the scout trusts this">
-          <span className="flex gap-0.5" aria-hidden>{[1, 2, 3, 4].map((i) => <span key={i} className="w-1.5 h-3 rounded-sm" style={{ background: i <= conf.fill ? "var(--accent)" : "var(--surface-2)" }} />)}</span>
+          <span className="flex gap-0.5" role="img" aria-label={`${conf.fill} of 4`}>{[1, 2, 3, 4].map((i) => (
+            // empty slots are outlined so a 3 reads as 3 of 4, not just 3
+            <span key={i} className="w-1.5 h-3 rounded-sm box-border" style={i <= conf.fill ? { background: "var(--accent)" } : { border: "1px solid var(--muted)" }} />
+          ))}</span>
           {conf.label}
         </div>
       </div>
