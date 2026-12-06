@@ -243,7 +243,8 @@ def fill_odds(bet_id, player_id):
     if not leg or leg.get("odds") is not None or bet["status"] not in ("OPEN", "LOCKED"):
         return {"skipped": "nothing to fill"}
     try:
-        spec = leg.get("track") if (leg.get("track") or {}).get("found") else {**resolve(leg, bet["date"], {}), "resolvedAt": now_iso()}
+        # entered before the games: it's on the next one from now
+        spec = leg.get("track") if (leg.get("track") or {}).get("found") else {**resolve(leg, bet["date"], {}, after=games.utcnow()), "resolvedAt": now_iso()}
     except ApiError as e:
         return {"skipped": e.message}
     leg["track"] = spec
@@ -287,6 +288,9 @@ def price_leg(leg, spec, s):
 SPORT_OF = {lg: sport for sport, lgs in games.LEAGUES.items() for lg in lgs}
 
 
+SERIES_SPAN = timedelta(days=3)  # back-to-back games of one series all count as "the next game"
+
+
 def choose_event(spec, leg, bet_date, cache, after=None):
     """The agent finds *a* matching game; code decides *which* one when the teams play more than once in the window:
     closest closing market to what was bet, else (live) the next game after the slip locked, else the game nearest
@@ -318,14 +322,21 @@ def choose_event(spec, leg, bet_date, cache, after=None):
     cands = [c for c in cands if c[1]]
     if len(cands) < 2:
         return spec
+    if after:
+        # A bet is on the team's next game, not one a week later: keep the games after `after` that are close to the
+        # first of them (a daily-sport series), and only let market odds choose inside that
+        later = [c for c in cands if c[1] >= after - timedelta(hours=4)] or cands
+        first = min(c[1] for c in later)
+        cands = [c for c in later if c[1] - first <= SERIES_SPAN]
     scored = [c for c in cands if c[2] is not None]
     ref = games.parse_iso(f"{bet_date}T12:00:00-06:00")
     close = [c for c in scored if c[2] <= 12]  # within ~10 cents of what was bet (older games often lack market data)
-    if close and (len(close) == 1 or len({round(c[2]) for c in close}) > 1):
+    if len(cands) == 1:
+        best, how = cands[0], "next game after the slip locked"
+    elif close and (len(close) == 1 or len({round(c[2]) for c in close}) > 1):
         best, how = min(close, key=lambda c: (c[2], abs(c[1] - ref))), "closest market odds"
     elif after:
-        later = [c for c in cands if c[1] >= after - timedelta(hours=4)] or cands
-        best, how = min(later, key=lambda c: c[1]), "next game after the slip locked"
+        best, how = min(cands, key=lambda c: c[1]), "next game after the slip locked"
     else:
         best, how = min(cands, key=lambda c: (abs(c[1] - ref), c[1])), "game nearest the parlay date"
     return {**spec, "eventId": best[0], "candidateEventIds": [c[0] for c in cands], "chosenBy": how,
@@ -525,6 +536,14 @@ def run(bet_id, reason="scheduled"):
                 spec = {**resolve(leg, bet["date"], cache, after=locked), "resolvedAt": now_iso()}
             except ApiError as e:
                 spec = {"found": False, "reason": e.message}
+            leg["track"] = spec
+        elif bet.get("lockedAt") and not spec.get("lockChecked") and (spec.get("candidateEventIds") or []):
+            # found before the slip locked (e.g. by the odds lookup): make sure it's the next game after the lock
+            try:
+                spec = {**choose_event(spec, leg, bet["date"], cache, after=games.parse_iso(bet["lockedAt"])), "lockChecked": True}
+            except Exception:
+                log.exception("re-choosing the game at lock")
+                spec = {**spec, "lockChecked": True}
             leg["track"] = spec
         if not spec.get("found"):
             leg["live"] = {"status": "UNKNOWN", "detail": f"Tracker couldn't find this one: {spec.get('reason', '')[:120]}",

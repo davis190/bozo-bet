@@ -581,3 +581,20 @@ def test_slip_sgp_groups_across_games_or_that_multiply_out_are_dropped():
                      {"playerId": "c", "odds": None, "printedOdds": None, "game": "CHI Bears @ JAX Jaguars"}],
             "sgpGroups": [{"playerIds": ["b", "c"], "odds": 250}], "totalOdds": 250}
     assert llm.vet_sgp_groups(real)["sgpGroups"] == [{"playerIds": ["b", "c"], "odds": 250}]
+
+
+def test_an_alt_spread_tracks_the_next_game_not_next_weeks_with_a_closer_market(monkeypatch):
+    from datetime import datetime, timezone
+
+    from bozo import tracker
+    teams = [{"abbr": "MIA", "home": False}, {"abbr": "DEN", "home": True}]
+    games_ = {"today": {"start": "2026-12-06T21:05Z", "marketSpread": -9.5},  # main line DEN -9.5; the bet is an alt +15
+              "next": {"start": "2026-12-13T18:00Z", "marketSpread": -14.5}}
+    monkeypatch.setattr(tracker.games, "summary", lambda lg, i, cache=None: {"teams": teams, "favorite": "DEN", "players": [], **games_[i]})
+    monkeypatch.setattr(tracker.games, "find_games", lambda *a, **k: [{"id": i, "league": "football/nfl", "teams": teams} for i in games_])
+    spec = {"found": True, "league": "football/nfl", "eventId": "next", "kind": "spread", "team": "MIA", "line": 15}
+    leg = {"text": "Dolphins +15", "odds": 118}
+    assert tracker.choose_event(spec, leg, "2026-11-29", {})["eventId"] == "next"  # no time anchor: the market wins (old behaviour)
+    locked = datetime(2026, 12, 6, 16, 0, tzinfo=timezone.utc)
+    out = tracker.choose_event(spec, leg, "2026-11-29", {}, after=locked)
+    assert out["eventId"] == "today" and out["chosenBy"] == "next game after the slip locked"
