@@ -190,6 +190,7 @@ export default function Stats() {
       <SlotSplits data={data} />
       <AboveFiveHundred data={data} players={players} />
       <WallOfShame data={data} players={players} />
+      <BackToBack data={data} players={players} />
       <VoteMatrix data={data} players={players} />
       <WhoGetsBlamed data={data} />
 
@@ -689,6 +690,37 @@ function WhoGetsBlamed({ data }: { data: StatsT }) {
           ? "Window 1 is the bet's earliest game plus anything kicking off within an hour of it, then the next group, and so on. If nobody took a noon game, the afternoon slate is window 1."
           : "NFL legs only, by the standard Sunday slots."} Bar = times voted bozo; red tick = what random voting would give. Above 1× means that window gets blamed more than its share.
       </p>
+    </Section>
+  );
+}
+
+/** Most bozo turns in a row. A reload that keeps the same bozo is one turn; a hit that keeps them is another. */
+function BackToBack({ data, players }: { data: StatsT; players: Record<string, Player> }) {
+  const runs = (data.bozoRuns ?? []).filter((r) => players[r.playerId]?.active !== false || data.players.some((p) => p.playerId === r.playerId));
+  if (!runs.length) return null;
+  const day = (d: string) => fmtDate(d, { month: "short", day: "numeric", year: "2-digit" });
+  return (
+    <Section title="Back-to-Back Bozos" right={<span className="text-xs text-muted">most turns in a row</span>}>
+      <div className="card divide-y divide-[var(--border)]">
+        {runs.slice(0, 8).map((r, i) => (
+          <Link key={r.firstBetId} to={`/bets/${r.firstBetId}`} className="flex items-center gap-3 p-3">
+            <div className="w-6 text-center font-display text-muted">{i + 1}</div>
+            <Avatar p={players[r.playerId]} size={30} />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold truncate">
+                {players[r.playerId]?.displayName}
+                {r.active && <span className="chip !py-0.5 !px-2 ml-2 text-[11px] bg-accent text-white align-middle">still going</span>}
+              </div>
+              <div className="text-xs text-muted">{day(r.from)} – {day(r.to)}{r.stays ? ` · ${r.stays} kept by a hit` : ""}</div>
+            </div>
+            <div className="text-right whitespace-nowrap">
+              <div className="font-display text-xl tabular leading-none">{r.n}×</div>
+              <div className="text-[11px] text-muted">in a row</div>
+            </div>
+          </Link>
+        ))}
+      </div>
+      <p className="text-xs text-muted mt-2 px-1">Bets in a row with the same bozo, however they got it: voted, only loser, or kept it after a hit. A reload that keeps the same bozo counts as one turn.</p>
     </Section>
   );
 }

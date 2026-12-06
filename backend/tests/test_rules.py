@@ -548,3 +548,13 @@ def test_windows_are_relative_to_the_bet_and_bozo_by_window_beats_random():
                                                     {"key": 2, "losers": 1, "bozo": 0, "expected": 0.5}]}
     assert g["bozoByFirstLoss"]["rows"][0] == {"key": "First loss", "losers": 1, "bozo": 1, "expected": 0.5}
     assert g["records"] == {"3": {"1-2": 1}}
+
+
+def test_bozo_runs_count_turns_in_a_row_and_skip_same_bozo_reloads():
+    def b(i, who, **kw):
+        return {"id": f"2026-01-{i:02d}-1", "date": f"2026-01-{i:02d}", "kind": "bozo", "status": "CLOSED", "bozoId": who, **kw}
+    bets = [b(1, "p1", nextBozoId="p1", nextBozoMethod="stays"), b(2, "p1", nextBozoId="p1", nextBozoMethod="kept", outcome="reload"),
+            b(3, "p1", reloadOf="2026-01-02-1", nextBozoId="p1", nextBozoMethod="voted"), b(4, "p1", nextBozoId="p2"),
+            b(5, "p2", nextBozoId="p3"), b(6, "p3", nextBozoId="p3"), {**b(7, "p3"), "status": "OPEN"}]
+    runs = stats.bozo_runs(bets)
+    assert [(r["playerId"], r["n"], r["stays"], r["active"]) for r in runs] == [("p1", 3, 1, False), ("p3", 2, 0, True)]

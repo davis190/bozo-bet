@@ -152,6 +152,30 @@ class BozoBy:
                                             for k in keys for r in [self.rows[k]]]}
 
 
+def bozo_runs(bets):
+    """Streaks of the same person being bozo bet after bet, longest first. A reload that keeps the same bozo is
+    the same turn, not a new one. `stays` counts turns they kept because the parlay hit."""
+    runs, cur, prev = [], None, None
+    for b in bets:
+        who = b.get("bozoId")
+        if not who:
+            continue
+        if b.get("reloadOf") and prev and prev.get("bozoId") == who:
+            prev = b
+            continue
+        if cur and cur["playerId"] == who:
+            cur.update(n=cur["n"] + 1, to=b["date"], lastBetId=b["id"])
+            cur["stays"] += prev.get("nextBozoMethod") == "stays"
+        else:
+            cur = {"playerId": who, "n": 1, "from": b["date"], "to": b["date"], "firstBetId": b["id"], "lastBetId": b["id"], "stays": 0, "active": False}
+            runs.append(cur)
+        prev = b
+    if cur:
+        cur["active"] = prev.get("status") != "CLOSED" or prev.get("nextBozoId") == cur["playerId"]
+    newest_first = sorted((r for r in runs if r["n"] > 1), key=lambda r: r["to"], reverse=True)
+    return sorted(newest_first, key=lambda r: -r["n"])
+
+
 def _record_key(b, legs):
     """Normalized "W-L" / "W-L-P" and the number of legs it covers."""
     rec = [int(x) for x in str(b.get("record") or "").split("-") if x.isdigit()]
@@ -342,6 +366,7 @@ def compute(bets, players, frm=None, to=None, kind="bozo", emoji_kinds=None):
                                   key=lambda h: abs(h["margin"]))[:10],
         },
         "players": out_players,
+        "bozoRuns": bozo_runs(bets) if kind == "bozo" else [],
         "votes": {voter: dict(c) for voter, c in votes.items()},
         "timeline": timeline,
     }
