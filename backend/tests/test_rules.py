@@ -558,3 +558,26 @@ def test_bozo_runs_count_turns_in_a_row_and_skip_same_bozo_reloads():
             b(5, "p2", nextBozoId="p3"), b(6, "p3", nextBozoId="p3"), {**b(7, "p3"), "status": "OPEN"}]
     runs = stats.bozo_runs(bets)
     assert [(r["playerId"], r["n"], r["stays"], r["active"]) for r in runs] == [("p1", 3, 1, False), ("p3", 2, 0, True)]
+
+
+def test_slip_sgp_groups_across_games_or_that_multiply_out_are_dropped():
+    from bozo import llm
+
+    def slip(**kw):
+        lines = [{"playerId": "a", "odds": -141, "printedOdds": -141, "game": "DET Lions @ ATL Falcons"},
+                 {"playerId": "b", "odds": None, "printedOdds": 165, "game": "JAX Jaguars @ CHI Bears"},
+                 {"playerId": "c", "odds": None, "printedOdds": 108, "game": "WAS Commanders @ TEN Titans"}]
+        return {"legs": lines, "sgpGroups": [{"playerIds": ["b", "c"], "odds": 165}], **kw}
+    # different games: never a same-game parlay
+    out = llm.vet_sgp_groups(slip(totalOdds=None))
+    assert out["sgpGroups"] == [] and [l["odds"] for l in out["legs"]] == [-141, 165, 108]
+    # same game but the line prices multiply out to the ticket total: still no grouped price
+    s = slip(totalOdds=odds.to_american(odds.parlay_decimal([-141, 165, 108])))
+    for l in s["legs"]:
+        l["game"] = "X @ Y"
+    assert llm.vet_sgp_groups(s)["sgpGroups"] == []
+    # a real SGP: same game, one shared price, no price on the other line
+    real = {"legs": [{"playerId": "b", "odds": None, "printedOdds": 250, "game": "JAX Jaguars @ CHI Bears"},
+                     {"playerId": "c", "odds": None, "printedOdds": None, "game": "CHI Bears @ JAX Jaguars"}],
+            "sgpGroups": [{"playerIds": ["b", "c"], "odds": 250}], "totalOdds": 250}
+    assert llm.vet_sgp_groups(real)["sgpGroups"] == [{"playerIds": ["b", "c"], "odds": 250}]

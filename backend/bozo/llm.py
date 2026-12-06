@@ -6,10 +6,12 @@ Each task routes to its own model so cheap models handle cheap jobs. Defaults ar
 import json
 import logging
 import os
+import re
 
 import boto3
 from botocore.config import Config
 
+from . import odds
 from .util import ApiError, today_ct
 
 log = logging.getLogger()
@@ -225,6 +227,8 @@ def extract_slip(image_bytes, fmt, legs, model=None, fallback=True):
                 "playerId": {"type": ["string", "null"], "description": "id of the submitted leg this ticket line matches"},
                 "ticketText": {"type": "string"},
                 "odds": {"type": ["integer", "null"], "description": "This line's own price. null when it's part of a same-game group priced together"},
+                "printedOdds": {"type": ["integer", "null"], "description": "The price printed beside this line on the ticket, if any, whatever it belongs to"},
+                "game": {"type": ["string", "null"], "description": "The matchup this line is in, as printed (e.g. 'JAX Jaguars @ CHI Bears')"},
             }, "required": ["ticketText"]}},
             "sgpGroups": {"type": "array", "description": "Same-game parlays inside the ticket: lines from one game priced with ONE combined number",
                           "items": {"type": "object", "properties": {
@@ -240,13 +244,44 @@ def extract_slip(image_bytes, fmt, legs, model=None, fallback=True):
         {"text": f"Submitted legs:\n{submitted}\n\nRead the ticket. Match every ticket line to a submitted leg id and give its American odds. "
                  "Same-game parlays: when two or more lines from the same game share one price (often printed once, beside "
                  "only one of them), that price is the group's combined odds. Put it in sgpGroups with those leg ids and leave "
-                 "each of those lines' odds null. Never copy a group price onto an individual line."},
+                 "each of those lines' odds null. Never copy a group price onto an individual line. Lines from different games are "
+                 "never a same-game parlay, even when they're next to each other or the same kind of bet."},
     ]
     sys = BET_CONTEXT + "You read sportsbook tickets precisely. Never guess numbers you can't read; use null."
     result = structured(sys, content, schema, model=model, task="slip")
     if fallback and result.get("confidence", 0) < 0.8:
         log.info("slip extraction low confidence, retrying with fallback model")
         result = structured(sys, content, schema, task="slip_fallback")
+    return vet_sgp_groups(result)
+
+
+def _game_key(g):
+    return " ".join(sorted(re.findall(r"[a-z0-9]+", (g or "").lower()))) or None
+
+
+def vet_sgp_groups(result):
+    """The model sometimes calls neighbouring lines a same-game parlay. Check it in code:
+    - every line in a group must be from the same game (when the ticket says which game);
+    - if each line's own printed price multiplies out to the ticket's total, there is no grouped price at all.
+    A dropped group's lines get back the price printed beside them."""
+    lines = result.get("legs") or []
+    by_id = {l.get("playerId"): l for l in lines if l.get("playerId")}
+    printed = [l.get("printedOdds") if l.get("printedOdds") is not None else l.get("odds") for l in lines]
+    total = result.get("totalOdds")
+    straight = odds.parlay_decimal(printed) if lines and total is not None else None
+    no_sgp = straight is not None and abs(straight / odds.to_decimal(total) - 1) < 0.03
+    keep = []
+    for g in result.get("sgpGroups") or []:
+        games = {_game_key(by_id.get(pid, {}).get("game")) for pid in g.get("playerIds") or []}
+        if no_sgp or (None not in games and len(games) > 1):
+            log.info("dropping sgp group %s (%s)", g, "prices multiply out" if no_sgp else "different games")
+            for pid in g.get("playerIds") or []:
+                line = by_id.get(pid)
+                if line and line.get("odds") is None:
+                    line["odds"] = line.get("printedOdds")
+            continue
+        keep.append(g)
+    result["sgpGroups"] = keep
     return result
 
 
