@@ -196,6 +196,7 @@ export interface Stats {
   };
   players: PlayerStats[];
   // same person bozo bet after bet, longest first (only runs of 2+)
+  droughtRuns: { playerId: string; n: number; from: string; to: string | null; active: boolean }[];
   winRuns: { playerId: string; n: number; from: string; to: string; firstBetId: string; lastBetId: string; active: boolean }[];
   bozoRuns: { playerId: string; n: number; from: string; to: string; firstBetId: string; lastBetId: string; stays: number; active: boolean }[];
   votes: Record<string, Record<string, number>>;

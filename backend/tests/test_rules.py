@@ -550,6 +550,19 @@ def test_windows_are_relative_to_the_bet_and_bozo_by_window_beats_random():
     assert g["records"] == {"3": {"1-2": 1}}
 
 
+def test_bozo_drought_runs_match_the_drought_strip():
+    def b(i, nb, players=("p1", "p2")):
+        return {"id": f"2026-01-{i:02d}-1", "date": f"2026-01-{i:02d}", "kind": "bozo", "status": "CLOSED", "bozoId": "p1",
+                "nextBozoId": nb, "legs": [{"playerId": p} for p in players]}
+    bets = [b(1, "p2"), b(2, "p1"), b(3, "p1"), b(4, "p1"), b(5, "p2"), b(6, "p1", ("p1", "p2", "p3")), b(7, "p1")]
+    runs = stats.bozo_drought_runs(bets)
+    # p2: crowned on bet 1, bets 2-4 closed before bet 5 crowned them again; then 2 since
+    # p3: joined on bet 6, never crowned, 2 bets so far
+    assert [(r["playerId"], r["n"], r["from"], r["to"], r["active"]) for r in runs][:3] == [
+        ("p2", 3, "2026-01-01", "2026-01-05", False), ("p2", 2, "2026-01-05", None, True), ("p3", 2, "2026-01-06", None, True)]
+    assert rules.bozo_droughts(bets, "2026-01-07")["p2"]["betsSince"] == 2
+
+
 def test_win_runs_skip_pushes_and_break_on_losses():
     def b(i, *results):
         return {"id": f"2026-01-{i:02d}-1", "date": f"2026-01-{i:02d}", "kind": "bozo", "status": "CLOSED",

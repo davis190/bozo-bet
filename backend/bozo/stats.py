@@ -176,6 +176,26 @@ def bozo_runs(bets):
     return sorted(newest_first, key=lambda r: -r["n"])
 
 
+def bozo_drought_runs(bets, top=10):
+    """Longest stretches between someone's crownings, in closed bozo bets, counted the same way as the drought strip
+    (bets closed after the one that crowned them). Before their first crowning, a player's drought starts with the
+    first bet they played in. `active` (to=None) means they still haven't been crowned again."""
+    closed = [b for b in bets if b.get("kind") == "bozo" and b.get("status") == "CLOSED"]
+    runs, last = [], {}  # playerId -> (index of the crowning bet, its date)
+    for i, b in enumerate(closed):
+        for pid in [b.get("bozoId")] + [l["playerId"] for l in counted_legs(b)]:
+            if pid:
+                last.setdefault(pid, (i - 1, b["date"]))
+        nb = b.get("nextBozoId")
+        if nb:
+            if nb in last:
+                runs.append({"playerId": nb, "n": i - last[nb][0] - 1, "from": last[nb][1], "to": b["date"], "active": False})
+            last[nb] = (i, b["date"])
+    runs += [{"playerId": pid, "n": len(closed) - i - 1, "from": d, "to": None, "active": True} for pid, (i, d) in last.items()]
+    newest_first = sorted((r for r in runs if r["n"] > 0), key=lambda r: r["to"] or "9999", reverse=True)
+    return sorted(newest_first, key=lambda r: -r["n"])[:top]
+
+
 def win_runs(bets, top=10):
     """Each player's runs of winning legs in a row (pushes skipped), longest first; ties go to the newest.
     `active` means the run hasn't been broken by a loss yet."""
@@ -389,6 +409,7 @@ def compute(bets, players, frm=None, to=None, kind="bozo", emoji_kinds=None):
         "players": out_players,
         "bozoRuns": bozo_runs(bets) if kind == "bozo" else [],
         "winRuns": win_runs(bets),
+        "droughtRuns": bozo_drought_runs(bets) if kind == "bozo" else [],
         "votes": {voter: dict(c) for voter, c in votes.items()},
         "timeline": timeline,
     }

@@ -192,6 +192,7 @@ export default function Stats() {
       <WallOfShame data={data} players={players} />
       <HotStreaks data={data} players={players} />
       <BackToBack data={data} players={players} />
+      <LongestDroughts data={data} players={players} />
       <VoteMatrix data={data} players={players} />
       <WhoGetsBlamed data={data} />
 
@@ -724,6 +725,37 @@ function HotStreaks({ data, players }: { data: StatsT; players: Record<string, P
         ))}
       </div>
       <p className="text-xs text-muted mt-2 px-1">Winning legs in a row, carried across bets. A push doesn't count or break it; a loss ends it.</p>
+    </Section>
+  );
+}
+
+/** Longest stretches between crownings. Someone who left the group isn't "still going". */
+function LongestDroughts({ data, players }: { data: StatsT; players: Record<string, Player> }) {
+  const runs = (data.droughtRuns ?? []).filter((r) => !r.active || players[r.playerId]?.active !== false);
+  if (!runs.length) return null;
+  const day = (d: string) => fmtDate(d, { month: "short", day: "numeric", year: "2-digit" });
+  return (
+    <Section title="Longest Bozo Droughts" right={<span className="text-xs text-muted">bets between crownings</span>}>
+      <div className="card divide-y divide-[var(--border)]">
+        {runs.slice(0, 8).map((r, i) => (
+          <Link key={`${r.playerId}-${r.from}`} to={`/stats/${r.playerId}`} className="flex items-center gap-3 p-3">
+            <div className="w-6 text-center font-display text-muted">{i + 1}</div>
+            <Avatar p={players[r.playerId]} size={30} />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold truncate">
+                {players[r.playerId]?.displayName}
+                {r.active && <span className="chip !py-0.5 !px-2 ml-2 text-[11px] bg-accent text-white align-middle">still going</span>}
+              </div>
+              <div className="text-xs text-muted">{day(r.from)} – {r.to ? day(r.to) : "now"}</div>
+            </div>
+            <div className="text-right whitespace-nowrap">
+              <div className="font-display text-xl tabular leading-none">{r.n}</div>
+              <div className="text-[11px] text-muted">{r.n === 1 ? "bet" : "bets"}</div>
+            </div>
+          </Link>
+        ))}
+      </div>
+      <p className="text-xs text-muted mt-2 px-1">Bets closed between one crowning and the next, counted like the drought strip up top. Before someone's first crowning, it runs from the first bet they played in.</p>
     </Section>
   );
 }
