@@ -190,6 +190,7 @@ export default function Stats() {
       <SlotSplits data={data} />
       <AboveFiveHundred data={data} players={players} />
       <WallOfShame data={data} players={players} />
+      <HotStreaks data={data} players={players} />
       <BackToBack data={data} players={players} />
       <VoteMatrix data={data} players={players} />
       <WhoGetsBlamed data={data} />
@@ -291,6 +292,7 @@ function Awards({ rows, players }: { rows: PlayerStats[]; players: Record<string
   const moon = [...decided].filter((r) => r.bestWin != null).sort((a, b) => dec(b.bestWin) - dec(a.bestWin))[0];
   const curse = [...decided].filter((r) => r.bozoCurse.w + r.bozoCurse.l >= 3).sort((a, b) => (a.bozoCurse.pct ?? 1) - (b.bozoCurse.pct ?? 1))[0];
   const cold = [...decided].sort((a, b) => b.streaks.longestL - a.streaks.longestL)[0];
+  const hot = [...decided].sort((a, b) => b.streaks.longestW - a.streaks.longestW)[0];
   const judged = rows.filter((r) => r.crowd && r.crowd.up + r.crowd.down >= 3);
   const loved = [...judged].sort((a, b) => b.crowd.up - b.crowd.down - (a.crowd.up - a.crowd.down))[0];
   const hated = [...judged].sort((a, b) => b.crowd.down - b.crowd.up - (a.crowd.down - a.crowd.up))[0];
@@ -302,6 +304,7 @@ function Awards({ rows, players }: { rows: PlayerStats[]; players: Record<string
     moon && { emoji: "🚀", title: "Moonshot", r: moon, v: `best hit ${fmtOdds(moon.bestWin)}` },
     by("bozoCount") && { emoji: "🎰", title: "Casino Regular", r: by("bozoCount"), v: `bozo ${by("bozoCount").bozoCount} times` },
     curse && { emoji: "🧿", title: "Bozo Curse", r: curse, v: `${record(curse.bozoCurse)} while bozo` },
+    hot && { emoji: "🔥", title: "Heater", r: hot, v: `${hot.streaks.longestW} straight Ws` },
     cold && { emoji: "🥶", title: "Ice Cold", r: cold, v: `${cold.streaks.longestL} straight Ls` },
     loved && loved.crowd.up > loved.crowd.down && { emoji: "🥰", title: "Crowd Favorite", r: loved, v: `👍 ${loved.crowd.up} · 👎 ${loved.crowd.down} in Slack` },
     hated && hated.crowd.down > hated.crowd.up && hated !== loved && { emoji: "🍅", title: "Group Chat Pariah", r: hated, v: `👎 ${hated.crowd.down} · 👍 ${hated.crowd.up} in Slack` },
@@ -690,6 +693,37 @@ function WhoGetsBlamed({ data }: { data: StatsT }) {
           ? "Window 1 is the bet's earliest game plus anything kicking off within an hour of it, then the next group, and so on. If nobody took a noon game, the afternoon slate is window 1."
           : "NFL legs only, by the standard Sunday slots."} Bar = times voted bozo; red tick = what random voting would give. Above 1× means that window gets blamed more than its share.
       </p>
+    </Section>
+  );
+}
+
+/** Longest runs of winning legs, across bets. Pushes don't break a run. */
+function HotStreaks({ data, players }: { data: StatsT; players: Record<string, Player> }) {
+  const runs = data.winRuns ?? [];
+  if (!runs.length) return null;
+  const day = (d: string) => fmtDate(d, { month: "short", day: "numeric", year: "2-digit" });
+  return (
+    <Section title="Longest Win Streaks" right={<span className="text-xs text-muted">legs in a row</span>}>
+      <div className="card divide-y divide-[var(--border)]">
+        {runs.slice(0, 8).map((r, i) => (
+          <Link key={`${r.playerId}-${r.firstBetId}`} to={`/bets/${r.firstBetId}`} className="flex items-center gap-3 p-3">
+            <div className="w-6 text-center font-display text-muted">{i + 1}</div>
+            <Avatar p={players[r.playerId]} size={30} />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold truncate">
+                {players[r.playerId]?.displayName}
+                {r.active && <span className="chip !py-0.5 !px-2 ml-2 text-[11px] bg-accent text-white align-middle">still going</span>}
+              </div>
+              <div className="text-xs text-muted">{r.from === r.to ? day(r.from) : `${day(r.from)} – ${day(r.to)}`}</div>
+            </div>
+            <div className="text-right whitespace-nowrap">
+              <div className="font-display text-xl tabular leading-none" style={{ color: "var(--good)" }}>{r.n}W</div>
+              <div className="text-[11px] text-muted">in a row</div>
+            </div>
+          </Link>
+        ))}
+      </div>
+      <p className="text-xs text-muted mt-2 px-1">Winning legs in a row, carried across bets. A push doesn't count or break it; a loss ends it.</p>
     </Section>
   );
 }

@@ -176,6 +176,27 @@ def bozo_runs(bets):
     return sorted(newest_first, key=lambda r: -r["n"])
 
 
+def win_runs(bets, top=10):
+    """Each player's runs of winning legs in a row (pushes skipped), longest first; ties go to the newest.
+    `active` means the run hasn't been broken by a loss yet."""
+    runs, cur = [], {}
+    for b in bets:
+        for leg in counted_legs(b):
+            pid, r = leg["playerId"], leg.get("result")
+            if r == "L":
+                cur.pop(pid, None)
+            elif r == "W":
+                if pid in cur:
+                    cur[pid].update(n=cur[pid]["n"] + 1, to=b["date"], lastBetId=b["id"])
+                else:
+                    cur[pid] = {"playerId": pid, "n": 1, "from": b["date"], "to": b["date"], "firstBetId": b["id"], "lastBetId": b["id"]}
+                    runs.append(cur[pid])
+    for r in runs:
+        r["active"] = cur.get(r["playerId"]) is r
+    newest_first = sorted((r for r in runs if r["n"] > 1), key=lambda r: r["to"], reverse=True)
+    return sorted(newest_first, key=lambda r: -r["n"])[:top]
+
+
 def _record_key(b, legs):
     """Normalized "W-L" / "W-L-P" and the number of legs it covers."""
     rec = [int(x) for x in str(b.get("record") or "").split("-") if x.isdigit()]
@@ -367,6 +388,7 @@ def compute(bets, players, frm=None, to=None, kind="bozo", emoji_kinds=None):
         },
         "players": out_players,
         "bozoRuns": bozo_runs(bets) if kind == "bozo" else [],
+        "winRuns": win_runs(bets),
         "votes": {voter: dict(c) for voter, c in votes.items()},
         "timeline": timeline,
     }

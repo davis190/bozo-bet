@@ -550,6 +550,16 @@ def test_windows_are_relative_to_the_bet_and_bozo_by_window_beats_random():
     assert g["records"] == {"3": {"1-2": 1}}
 
 
+def test_win_runs_skip_pushes_and_break_on_losses():
+    def b(i, *results):
+        return {"id": f"2026-01-{i:02d}-1", "date": f"2026-01-{i:02d}", "kind": "bozo", "status": "CLOSED",
+                "legs": [{"playerId": f"p{n}", "result": r} for n, r in enumerate(results, 1) if r]}
+    bets = [b(1, "W", "W"), b(2, "W", "L"), b(3, "P", "W"), b(4, "W", "W"), b(5, "L", "W")]
+    runs = stats.win_runs(bets)
+    assert [(r["playerId"], r["n"], r["from"], r["to"], r["active"]) for r in runs] == [
+        ("p2", 3, "2026-01-03", "2026-01-05", True), ("p1", 3, "2026-01-01", "2026-01-04", False)]
+
+
 def test_bozo_runs_count_turns_in_a_row_and_skip_same_bozo_reloads():
     def b(i, who, **kw):
         return {"id": f"2026-01-{i:02d}-1", "date": f"2026-01-{i:02d}", "kind": "bozo", "status": "CLOSED", "bozoId": who, **kw}
