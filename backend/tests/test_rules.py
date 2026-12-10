@@ -401,6 +401,17 @@ def test_n_plus_means_over_n_minus_half(fake):
     assert leg["text"] == "Allen O 0.5 INT" and leg["parsed"]["line"] == 0.5
 
 
+def test_pseudonym_context_names_the_opponent_and_how_it_ended():
+    from bozo.pseudo import describe
+    blowout = {"text": "Dolphins +15", "result": "L",
+               "enrichment": {"game": "MIA vs DEN", "teams": ["MIA"], "homeAway": "Road", "margin": -18},
+               "live": {"detail": "Final · DEN 34 – MIA 1"}}
+    assert describe(blowout) == "Dolphins +15 (MIA @ DEN): lost, missed by 18, Final · DEN 34 – MIA 1"
+    imported = {"text": "Bears/Jags O 47.5", "result": "W", "enrichment": {"game": "CHI vs JAX", "teams": ["CHI", "JAX"], "margin": 3}}
+    assert describe(imported) == "Bears/Jags O 47.5 (CHI vs JAX): won, cleared by 3"
+    assert describe({"text": "Eagles -3.5"}) == "Eagles -3.5: pending"
+
+
 def test_pseudonyms_respect_real_names_and_banned_words():
     from bozo.pseudo import blocked
     real = {"chester"}

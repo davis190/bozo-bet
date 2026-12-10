@@ -501,7 +501,9 @@ def admin_put_player(req):
 @route("POST", "/api/admin/pseudonyms/reroll", "admin")
 def admin_reroll(req):
     from . import pseudo
-    return {"names": pseudo.regenerate(only=req.body.get("playerIds"))}
+    names = pseudo.regenerate(only=req.body.get("playerIds"))
+    pseudo.post_to_ops(names, ":performing_arts: Public names rerolled from Admin:")
+    return {"names": {pid: n["name"] for pid, n in names.items()}}
 
 
 # ---------------- dispatch ----------------

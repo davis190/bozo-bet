@@ -290,16 +290,17 @@ ROAST = {"mild": "Keep it light and friendly.", "spicy": "Roast them, but keep i
 
 
 def pseudonyms(players, model=None):
-    """players: [{id, recent: [leg text + result], roastLevel}] -> {id: name}"""
+    """players: [{id, recent: [leg + game context + result], roastLevel}] -> {id: {name, why}}"""
     schema = {"type": "object", "properties": {"names": {"type": "array", "items": {
-        "type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}},
-        "required": ["id", "name"]}}}, "required": ["names"]}
+        "type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "why": {"type": "string"}},
+        "required": ["id", "name", "why"]}}}, "required": ["names"]}
     lines = "\n".join(
         f"- id={p['id']} (roast level: {p.get('roastLevel') or 'spicy'}; banned words: {', '.join(p.get('bannedWords') or []) or 'none'}): "
         + "; ".join(p["recent"]) for p in players)
     out = structured(
         BET_CONTEXT + "Invent a funny 2-4 word pseudonym for each bettor based on their recent picks and results "
-        "(teams, players, bad beats, chalk habits). These are shown publicly, so never include real first or last names "
-        "of the bettors, and keep them unique. Sports puns welcome. Respect each roast level and banned words.",
+        "(teams, opponents, players, bad beats, blowouts, chalk habits). These are shown publicly, so never include real first or last names "
+        "of the bettors, and keep them unique. Sports puns welcome. Respect each roast level and banned words. "
+        "For each, add `why`: one short sentence naming the specific picks or results the name is riffing on.",
         "Recent legs per bettor:\n" + lines, schema, model=model, task="fun")
-    return {n["id"]: n["name"] for n in out["names"]}
+    return {n["id"]: {"name": n["name"], "why": n["why"]} for n in out["names"]}
