@@ -179,6 +179,19 @@ def upsert_leg(bet, player_id, fields, source, admin=False):
     return leg
 
 
+def apply_slip_text(bet, player_id, text, parsed=None):
+    """The casino took a different bet than was submitted (the line moved, the book didn't have it): the slip
+    is the bet. Keeps what was submitted in submittedText. Returns the old text, or None when nothing changed."""
+    leg = next((l for l in bet["legs"] if l["playerId"] == player_id), None)
+    text = (text or "").strip()
+    if not leg or not text or text == leg.get("text"):
+        return None
+    before = leg["text"]
+    leg.setdefault("submittedText", before)
+    upsert_leg(bet, player_id, {"text": text, **({"parsed": parsed} if parsed else {})}, "slip", admin=True)
+    return before
+
+
 def needs_market_odds(bet, leg):
     """The slip didn't price this leg on its own: it's inside a same-game group, has no odds, or its odds were
     looked up before lock (the market moves)."""

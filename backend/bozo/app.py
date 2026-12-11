@@ -265,13 +265,22 @@ def admin_lock(req):
     b = req.body
     bet = _bundle(req.params["betId"])
     first = bet["status"] == "OPEN"
+    players = _players()
+    for pid, text in (b.get("legText") or {}).items():
+        try:
+            parsed = llm.parse_leg(text)["parsed"]
+        except ApiError:
+            parsed = None  # the tracker reads the text itself; parsed is only for stats
+        before = rules.apply_slip_text(bet, pid, text, parsed)
+        if before:
+            slack.ops(f":pencil2: Slip changed {(players.get(pid) or {}).get('name', pid)}'s leg: {before} → *{text.strip()}*")
     rules.lock(bet, b.get("slipKey"), b.get("totalOdds"), b.get("legOdds"), b.get("sgpGroups"))
     if b.get("wager"):
         bet["wager"] = b["wager"]
     if b.get("toWin"):
         bet["toWin"] = b["toWin"]
     if first:
-        bet["slack"] = {**(bet.get("slack") or {}), "lockTs": slack.slip_locked(bet, _players())}
+        bet["slack"] = {**(bet.get("slack") or {}), "lockTs": slack.slip_locked(bet, players)}
     rules._save_meta(bet)
     _start_tracker(bet["id"], "slip locked")
     return _present(req, bet)

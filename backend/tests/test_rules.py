@@ -270,6 +270,20 @@ def test_closing_opens_the_next_bet(fake):
     assert nxt["bozoId"] == "p2" and nxt["wager"] == 15
 
 
+def test_slip_text_rewrites_the_leg_and_keeps_what_was_submitted(fake):
+    bet = _bet_with([("p1", "James Cook O 89.5 rush yds", -115)])
+    leg = bet["legs"][0]
+    leg["track"] = {"found": True, "line": 89.5}
+    assert rules.apply_slip_text(bet, "p1", "James Cook O 94.5 rush yds", {"sport": "NFL", "line": 94.5}) == "James Cook O 89.5 rush yds"
+    leg = bet["legs"][0]
+    assert leg["text"] == "James Cook O 94.5 rush yds" and leg["submittedText"] == "James Cook O 89.5 rush yds"
+    assert leg["parsed"]["line"] == 94.5 and "track" not in leg  # the tracker re-finds it with the new line
+    # a second slip read keeps the original submission, and the same text is a no-op
+    rules.apply_slip_text(bet, "p1", "James Cook O 99.5 rush yds")
+    assert bet["legs"][0]["submittedText"] == "James Cook O 89.5 rush yds"
+    assert rules.apply_slip_text(bet, "p1", "James Cook O 99.5 rush yds") is None
+
+
 def test_lock_dates_the_bet_and_ids_stay_unique(fake, monkeypatch):
     monkeypatch.setattr(rules, "today_ct", lambda: "2026-11-22")
     bet = _bet_with([("p1", "a", 100)])

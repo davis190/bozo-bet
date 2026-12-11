@@ -327,7 +327,7 @@ function LegRow({ bet, p, leg, run, onChange, onResult }: { bet: Bet; p: Player;
 
 interface SlipResult {
   totalOdds?: number | null; wager?: number | null; toWin?: number | null; confidence: number;
-  legs: { playerId?: string | null; ticketText: string; odds?: number | null }[];
+  legs: { playerId?: string | null; ticketText: string; odds?: number | null; legText?: string | null }[];
   sgpGroups?: { playerIds: string[]; odds: number }[];
 }
 
@@ -338,10 +338,13 @@ function SlipPanel({ bet, run, onChange }: { bet: Bet; run: ReturnType<typeof us
   const [res, setRes] = useState<SlipResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [totals, setTotals] = useState({ totalOdds: "", wager: String(bet.wager ?? ""), toWin: "" });
+  // Ticket lines that aren't the bet that was submitted; checked ones rewrite the leg on lock
+  const [skip, setSkip] = useState<Set<string>>(new Set());
 
   async function upload(file: File) {
     setBusy(true);
     setRes(null);
+    setSkip(new Set());
     setPreview(URL.createObjectURL(file));
     await run(async () => {
       const { uploadUrl, key } = await post<{ uploadUrl: string; key: string }>(`/admin/bets/${bet.id}/slip-upload`, { contentType: file.type || "image/jpeg" });
@@ -361,9 +364,10 @@ function SlipPanel({ bet, run, onChange }: { bet: Bet; run: ReturnType<typeof us
 
   async function lock() {
     const legOdds = Object.fromEntries((res?.legs ?? []).filter((l) => l.playerId && l.odds != null).map((l) => [l.playerId!, l.odds!]));
+    const legText = Object.fromEntries(changes(res, bet).filter((c) => !skip.has(c.playerId)).map((c) => [c.playerId, c.to]));
     await run(async () => {
       await post(`/admin/bets/${bet.id}/lock`, {
-        slipKey: key, legOdds, sgpGroups: res ? res.sgpGroups ?? [] : undefined, totalOdds: totals.totalOdds ? parseInt(totals.totalOdds, 10) : undefined,
+        slipKey: key, legOdds, legText, sgpGroups: res ? res.sgpGroups ?? [] : undefined, totalOdds: totals.totalOdds ? parseInt(totals.totalOdds, 10) : undefined,
         wager: totals.wager ? Number(totals.wager) : undefined, toWin: totals.toWin ? Number(totals.toWin) : undefined,
       });
       await onChange();
@@ -379,6 +383,7 @@ function SlipPanel({ bet, run, onChange }: { bet: Bet; run: ReturnType<typeof us
         </label>
         {preview && <img src={preview} alt="Slip preview" className="rounded-xl w-full max-h-72 object-contain bg-surface-2" />}
         {res && <SlipLegs res={res} players={players} />}
+        {res && <SlipChanges res={res} bet={bet} players={players} skip={skip} setSkip={setSkip} />}
         <div className="grid grid-cols-3 gap-2">
           <Field label="Total odds"><input className="input font-mono" placeholder={String(bet.computedOdds ?? "")} value={totals.totalOdds} onChange={(e) => setTotals({ ...totals, totalOdds: e.target.value })} /></Field>
           <Field label="Wager"><input className="input" value={totals.wager} onChange={(e) => setTotals({ ...totals, wager: e.target.value })} /></Field>
@@ -387,6 +392,34 @@ function SlipPanel({ bet, run, onChange }: { bet: Bet; run: ReturnType<typeof us
         <button className="btn btn-primary" onClick={lock}>{bet.status === "LOCKED" ? "Update slip numbers" : "Lock legs 🔒"}</button>
       </div>
     </Section>
+  );
+}
+
+/** Ticket lines whose bet isn't what the leg says (the line moved, a different side, ...). */
+const changes = (res: SlipResult | null, bet: Bet) => (res?.legs ?? []).flatMap((l) => {
+  const leg = bet.legs.find((x) => x.playerId === l.playerId);
+  return leg && l.legText && l.legText.trim() !== leg.text ? [{ playerId: leg.playerId, from: leg.text, to: l.legText.trim() }] : [];
+});
+
+function SlipChanges({ res, bet, players, skip, setSkip }: {
+  res: SlipResult; bet: Bet; players: Record<string, Player>; skip: Set<string>; setSkip: (s: Set<string>) => void;
+}) {
+  const list = changes(res, bet);
+  if (!list.length) return null;
+  return (
+    <div className="rounded-xl p-3 grid gap-2" style={{ boxShadow: "inset 0 0 0 1px var(--warning)" }}>
+      <div className="text-sm font-bold">⚠️ The slip has a different bet than was submitted</div>
+      {list.map((c) => (
+        <label key={c.playerId} className="flex items-start gap-2.5 text-sm min-w-0">
+          <input type="checkbox" className="mt-1 shrink-0" checked={!skip.has(c.playerId)}
+            onChange={(e) => { const n = new Set(skip); if (e.target.checked) n.delete(c.playerId); else n.add(c.playerId); setSkip(n); }} />
+          <span className="min-w-0 break-words">
+            <b>{players[c.playerId]?.displayName}</b>: <span className="line-through text-muted">{c.from}</span> → <b>{c.to}</b>
+          </span>
+        </label>
+      ))}
+      <div className="text-xs text-muted">Checked legs are rewritten to match the slip when you lock, and the tracker re-finds them. What they submitted is kept.</div>
+    </div>
   );
 }
 

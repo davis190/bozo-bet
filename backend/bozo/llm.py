@@ -229,6 +229,10 @@ def extract_slip(image_bytes, fmt, legs, model=None, fallback=True):
                 "odds": {"type": ["integer", "null"], "description": "This line's own price. null when it's part of a same-game group priced together"},
                 "printedOdds": {"type": ["integer", "null"], "description": "The price printed beside this line on the ticket, if any, whatever it belongs to"},
                 "game": {"type": ["string", "null"], "description": "The matchup this line is in, as printed (e.g. 'JAX Jaguars @ CHI Bears')"},
+                "legText": {"type": ["string", "null"], "description": "Only when the ticket's bet differs from the submitted leg it matches "
+                            "(a different line number, side, over/under, player or stat): the submitted leg rewritten in the same style with "
+                            "the ticket's terms, e.g. submitted 'James Cook O 89.5 rush yds' + ticket 'Over 94.5' -> 'James Cook O 94.5 rush yds'. "
+                            "null when it's the same bet, however differently it's worded"},
             }, "required": ["ticketText"]}},
             "sgpGroups": {"type": "array", "description": "Same-game parlays inside the ticket: lines from one game priced with ONE combined number",
                           "items": {"type": "object", "properties": {

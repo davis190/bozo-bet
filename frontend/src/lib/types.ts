@@ -52,6 +52,8 @@ export interface Leg {
   source?: string;
   carriedOver?: boolean;
   submittedAt?: string;
+  /** What was submitted, when the slip came back with a different bet (e.g. the line moved) */
+  submittedText?: string;
   parsed?: { sport?: string; market?: string; subject?: string; teams?: string[]; player?: string; stat?: string; line?: number };
   live?: { status: LiveStatus; detail?: string; progress?: number | null; updatedAt?: string; state?: "pre" | "in" | "post"; needsReview?: boolean };
   resultSource?: string;
