@@ -42,6 +42,7 @@ export function LegCard({ leg, player, isBozo, isMe, onClick }: { leg: Leg; play
           )}
           {(leg.sgp || leg.sgpOdds != null) && <span className="chip ml-1 bg-surface-2 text-muted">SGP{leg.sgpOdds != null && ` ${fmtOdds(leg.sgpOdds)}`}</span>}
         </div>
+        {leg.tracks && <div className="text-[11px] text-muted">tracks as {leg.tracks}</div>}
         {leg.live?.detail && <div className="text-xs text-ink-2 mt-1">{leg.live.detail}</div>}
         {leg.crowd && <CrowdChips c={leg.crowd} />}
         {progress != null && (

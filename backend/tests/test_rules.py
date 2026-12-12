@@ -646,3 +646,17 @@ def test_an_alt_spread_tracks_the_next_game_not_next_weeks_with_a_closer_market(
     locked = datetime(2026, 12, 6, 16, 0, tzinfo=timezone.utc)
     out = tracker.choose_event(spec, leg, "2026-11-29", {}, after=locked)
     assert out["eventId"] == "today" and out["chosenBy"] == "next game after the slip locked"
+
+
+def test_milestone_lines_track_as_over_half_a_point_under():
+    from bozo import tracker, views
+    spec = {"found": True, "eventId": "1", "kind": "player_stat", "line": 90}
+    assert tracker.normalize(dict(spec), "James Cook 90+ rush yds")["line"] == 89.5
+    assert tracker.normalize({**spec, "kind": "team_stat", "line": 2}, "Bills 2+ TDs")["line"] == 1.5
+    # odds and spreads aren't milestones
+    assert tracker.normalize({**spec, "line": 94.5}, "James Cook O 94.5 rush yds +150")["line"] == 94.5
+    leg = {"text": "James Cook 90+ rush yds", "parsed": {"market": "Over", "line": 89.5},
+           "track": {"found": True, "kind": "player_stat", "line": 89.5, "direction": "over"}}
+    assert views.tracks_as(leg) == "O 89.5"
+    assert views.tracks_as({**leg, "text": "James Cook O 89.5 rush yds"}) is None  # already says it
+    assert views.tracks_as({"text": "Bills -3.5", "parsed": {"market": "Spread", "line": -3.5}}) is None

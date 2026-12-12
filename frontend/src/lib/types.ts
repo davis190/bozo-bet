@@ -52,6 +52,8 @@ export interface Leg {
   source?: string;
   carriedOver?: boolean;
   submittedAt?: string;
+  /** The over/under line the tracker grades, when the text says it another way ('90+ rush yds' -> 'O 89.5') */
+  tracks?: string;
   /** What was submitted, when the slip came back with a different bet (e.g. the line moved) */
   submittedText?: string;
   parsed?: { sport?: string; market?: string; subject?: string; teams?: string[]; player?: string; stat?: string; line?: number };

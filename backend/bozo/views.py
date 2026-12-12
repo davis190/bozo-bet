@@ -1,5 +1,6 @@
 """Serialize data for the client, hiding real names from anyone below 'viewer'."""
 import os
+import re
 
 import boto3
 
@@ -37,10 +38,29 @@ def players(ps, names):
 LEG_FIELDS = ("playerId", "text", "odds", "oddsSource", "sgp", "parsed", "result", "resultSource", "live", "source", "submittedAt", "carriedOver", "enrichment")
 
 
+OU_KINDS = ("game_total", "team_total", "player_stat", "team_stat", "game_stat")
+
+
+def tracks_as(leg):
+    """The over/under line the tracker grades, e.g. 'O 89.5' for '90+ rush yds'. None when the text already says it."""
+    t, p = leg.get("track") or {}, leg.get("parsed") or {}
+    if t.get("found") and t.get("kind") in OU_KINDS and t.get("line") is not None:
+        over, line = t.get("direction", "over") == "over", float(t["line"])
+    elif p.get("market") in ("Over", "Under") and p.get("line") is not None:
+        over, line = p["market"] == "Over", float(p["line"])
+    else:
+        return None
+    if re.search(rf"(?<![\d.]){re.escape(f'{line:g}')}(?!\d)", leg.get("text") or ""):
+        return None
+    return f"{'O' if over else 'U'} {line:g}"
+
+
 def bet(b, names, viewer_pid=None, emoji_kinds=None):
     out = {k: v for k, v in b.items() if k not in ("legs", "votes", "slipKey")}
     out["legs"] = [{k: l.get(k) for k in LEG_FIELDS if l.get(k) is not None} for l in b.get("legs", [])]
     for src, l in zip(b.get("legs", []), out["legs"]):
+        if tracks := tracks_as(src):
+            l["tracks"] = tracks
         if src.get("reactions"):
             l["crowd"] = reactions.summarize(src["reactions"], emoji_kinds or reactions.DEFAULT_KINDS)
     for g in b.get("sgpGroups") or []:  # same-game parlay: show the combined price on each of its legs

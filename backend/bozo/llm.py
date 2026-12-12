@@ -172,7 +172,8 @@ PARSED_SCHEMA = {
 LEG_SCHEMA = {
     "type": "object",
     "properties": {
-        "text": {"type": "string", "description": "Cleaned-up leg text in the group's style, e.g. 'Josh Allen O 1.5 Pass TDs'"},
+        "text": {"type": "string", "description": "Cleaned-up leg text in the group's style, e.g. 'Josh Allen O 1.5 Pass TDs'. Keep the bettor's own "
+                 "kind of line: '90+ rush yds' stays '90+' in the text (parsed.line still gets the Over N-0.5)"},
         "odds": {"type": ["integer", "null"], "description": "American odds if stated"},
         "sgp": {"type": "boolean"},
         "parsed": PARSED_SCHEMA,
@@ -188,7 +189,8 @@ BET_CONTEXT = ("You help run 'Bozo Bet': a group of friends where each person pi
 def parse_leg(raw, model=None):
     return structured(
         BET_CONTEXT + "Turn a casually typed bet into a structured leg. Never invent odds that weren't given. "
-        "'N+' means at least N, which is Over N-0.5 (2+ TDs = O 1.5, never O 2). Today is " + today_ct(),
+        "'N+' means at least N, which is Over N-0.5 (2+ TDs = O 1.5, never O 2): put that in parsed.line, but keep "
+        "'N+' in text the way they wrote it ('cook 90+ rush' -> 'James Cook 90+ rush yds'). Today is " + today_ct(),
         f"Leg as typed: {raw}", LEG_SCHEMA, model=model, task="parse")
 
 
@@ -232,7 +234,7 @@ def extract_slip(image_bytes, fmt, legs, model=None, fallback=True):
                 "legText": {"type": ["string", "null"], "description": "Only when the ticket's bet differs from the submitted leg it matches "
                             "(a different line number, side, over/under, player or stat): the submitted leg rewritten in the same style with "
                             "the ticket's terms, e.g. submitted 'James Cook O 89.5 rush yds' + ticket 'Over 94.5' -> 'James Cook O 94.5 rush yds'. "
-                            "null when it's the same bet, however differently it's worded"},
+                            "null when it's the same bet, however differently it's worded ('90+' and 'Over 89.5' are the same bet)"},
             }, "required": ["ticketText"]}},
             "sgpGroups": {"type": "array", "description": "Same-game parlays inside the ticket: lines from one game priced with ONE combined number",
                           "items": {"type": "object", "properties": {

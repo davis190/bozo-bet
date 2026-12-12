@@ -138,6 +138,7 @@ UNSUPPORTED = re.compile(r"1st half|first half|\b1h\b|1st quarter|halftime|regul
 OVER = re.compile(r"(^|[\s/(])(o|over)\s*\.?\d|\bover\b|\d\+", re.I)
 UNDER = re.compile(r"(^|[\s/(])(u|under)\s*\.?\d|\bunder\b", re.I)
 TD_WORDS = re.compile(r"\btds?\b|touchdowns?|tudd", re.I)
+MILESTONE = re.compile(r"(?<![\d.+-])(\d+)\+(?!\d)")  # '90+ rush yds', '2+ TDs' (not odds like +150)
 
 
 def normalize(spec, text):
@@ -156,6 +157,10 @@ def normalize(spec, text):
             spec["direction"] = "under"
         elif OVER.search(text) and not UNDER.search(text):
             spec["direction"] = "over"
+    # 'N+' is at least N: Over N-0.5, so exactly N wins instead of pushing
+    m = MILESTONE.search(text)
+    if m and kind in ("game_total", "team_total", "player_stat", "team_stat", "game_stat") and not UNDER.search(text):
+        spec.update(line=int(m.group(1)) - 0.5, direction="over")
     # 'Team O 2.5 TDs' is a touchdown count, not points
     if kind in ("team_total", "game_total") and TD_WORDS.search(text) and float(spec.get("line") or 99) < 10:
         spec.update(kind="team_stat" if kind == "team_total" else "game_stat", stat="TD")

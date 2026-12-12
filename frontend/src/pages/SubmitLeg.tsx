@@ -10,6 +10,12 @@ interface ParseResp { leg: ParsedLeg; history: { label: string; w: number; l: nu
 
 const NUDGES = ["Proceed, bozo?", "You sure about this?", "The casino thanks you in advance.", "Bold. Stupid, but bold."];
 
+/** '90+ rush yds' is graded as Over 89.5 (mirrors the tracker's rule, so it follows edits to the text) */
+const tracksAs = (text: string) => {
+  const m = text.match(/(?<![\d.+-])(\d+)\+(?!\d)/);
+  return m && !/\bu(nder)?\b/i.test(text) ? `O ${Number(m[1]) - 0.5}` : null;
+};
+
 export function SubmitLeg({ open, onClose, bet, existing, onSaved }: { open: boolean; onClose: () => void; bet: Bet; existing?: Leg; onSaved: () => void }) {
   const { me } = useSession();
   const [raw, setRaw] = useState("");
@@ -85,6 +91,7 @@ export function SubmitLeg({ open, onClose, bet, existing, onSaved }: { open: boo
             <div>
               <label className="text-xs text-muted font-semibold uppercase" htmlFor="leg-text">Leg</label>
               <input id="leg-text" className="input mt-1" value={text} onChange={(e) => setText(e.target.value)} />
+              {tracksAs(text) && <div className="text-[11px] text-muted mt-1 px-1">tracks as {tracksAs(text)}</div>}
             </div>
             <div>
               <label className="text-xs text-muted font-semibold uppercase" htmlFor="leg-odds">Odds (optional — the slip fills these in)</label>
