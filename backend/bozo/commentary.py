@@ -122,11 +122,30 @@ MARKET_TALK = re.compile(r"\bmarkets?\b|implied|probabilit|percent|%|\bjuice\b|\
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 
-def _invented(text, allowed_text):
-    """Numbers the take uses that its facts don't have (the 0.5 in 'won by 0.5'), plus banned market talk."""
+def _unknown_numbers(text, allowed_text):
+    """Numbers the take uses that its facts don't have: the 0.5 in 'won by 0.5', but also the 1 in '1 job'."""
     ok = {float(n) for n in NUMBER.findall(allowed_text)}
-    bad = {n for n in NUMBER.findall(text) if float(n) not in ok}
-    return bad | set(m.group(0).lower() for m in MARKET_TALK.finditer(text))
+    return {n for n in NUMBER.findall(text) if float(n) not in ok}
+
+
+CHECK_SCHEMA = {"type": "object", "properties": {
+    "ok": {"type": "boolean"},
+    "problem": {"type": ["string", "null"], "description": "The wrong claim, when ok is false"}}, "required": ["ok"]}
+
+
+def _fact_check(text, facts_text):
+    """Cheap second look when a take has numbers its facts don't: a wrong claim, or just a joke?
+    None = fine, else what's wrong. If the checker is down, stay strict."""
+    try:
+        out = llm.structured(
+            "You fact-check a one-line roast of a losing sports bet against the facts it was given. Flag only a factual "
+            "claim about this bet or game (score, margin, who won, the line, odds, a stat) that the facts contradict or "
+            "don't support. Jokes, exaggeration and figures of speech are fine ('1 job', 'zero chance', 'a 100 times').",
+            f"FACTS:\n{facts_text}\n\nROAST:\n{text}", CHECK_SCHEMA, max_tokens=200, task="factcheck")
+    except Exception:
+        log.exception("fact check failed")
+        return "numbers not in its facts (fact check unavailable)"
+    return None if out.get("ok") else (out.get("problem") or "a claim not in its facts")
 
 
 def build(bet, players, model=None):
@@ -145,9 +164,13 @@ def build(bet, players, model=None):
         text = t["headline"] + " " + t["take"]
         if _leaks(text, banned, allowed):
             return "it named a group member"
-        if bad := _invented(text, f"{header} {facts(legs[b['playerId']])}"):
-            return f"it said things not in its facts ({', '.join(sorted(bad))})"
-        return None
+        found = []
+        if talk := {m.group(0).lower() for m in MARKET_TALK.finditer(text)}:
+            found.append(f"market talk ({', '.join(sorted(talk))})")
+        sheet = f"Parlay: {header}\n{facts(legs[b['playerId']])}"
+        if _unknown_numbers(text, sheet) and (wrong := _fact_check(text, sheet)):
+            found.append(f"it got a fact wrong: {wrong}")
+        return "; ".join(found) or None
 
     todo, why, note = {b["label"]: b for b in ballot}, {}, ""
     for _ in range(2):  # one retry for the cards that broke a rule

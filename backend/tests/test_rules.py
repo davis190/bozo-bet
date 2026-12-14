@@ -675,18 +675,21 @@ def test_ballot_spells_out_the_result_and_rejects_invented_numbers(fake, monkeyp
     rules.settle(bet, 10)
     calls = []
 
-    def fake_llm(system, prompt, schema, **kw):
+    def fake_llm(system, prompt, schema, task=None, **kw):
+        if task == "factcheck":  # a joke number is fine, a wrong margin isn't
+            return {"ok": "1 job" in prompt, "problem": None if "1 job" in prompt else "Denver won by 2, not 0.5"}
         calls.append(prompt)
         if len(calls) == 1:
             t = {"headline": "Won by 0.5, still somehow a loss", "take": "The market laughed."}
         else:
-            t = {"headline": "Won by 2, needed 4", "take": "Denver at +102. Close isn't a cover."}
+            t = {"headline": "Won by 2, needed 4", "take": "Denver at +102. Close isn't a cover, they had 1 job."}
         return {"takes": [{"label": label, **t} for label in ("Bet A", "Bet B")]}
     monkeypatch.setattr(llm, "structured", fake_llm)
     monkeypatch.setattr(commentary.slack, "ops", lambda *a, **k: None)
     ballot = commentary.build(bet, {"p1": {"name": "Zed"}, "p2": {"name": "Yan"}, "p3": {"name": "Xi"}})
     den = next(b for b in ballot if b["playerId"] == "p1")
     assert "Result: DEN won by 2." in calls[0]
-    assert len(calls) == 2 and "0.5" in calls[1] and "market" in calls[1]
+    assert len(calls) == 2 and "Denver won by 2, not 0.5" in calls[1] and "market" in calls[1]
     assert den["headline"] == "Won by 2, needed 4"
-    assert "headline" not in next(b for b in ballot if b["playerId"] == "p3")  # its facts have no 2, 4 or 102
+    # the other card's facts have no 2, 4 or 102, but the checker calls it a joke ("1 job") and lets it through
+    assert next(b for b in ballot if b["playerId"] == "p3")["headline"] == "Won by 2, needed 4"
