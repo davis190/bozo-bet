@@ -660,3 +660,33 @@ def test_milestone_lines_track_as_over_half_a_point_under():
     assert views.tracks_as(leg) == "O 89.5"
     assert views.tracks_as({**leg, "text": "James Cook O 89.5 rush yds"}) is None  # already says it
     assert views.tracks_as({"text": "Bills -3.5", "parsed": {"market": "Spread", "line": -3.5}}) is None
+
+
+def test_ballot_spells_out_the_result_and_rejects_invented_numbers(fake, monkeypatch):
+    from bozo import commentary, llm
+    bet = _bet_with([("p1", "DEN -3.5", 102), ("p2", "c", 100), ("p3", "d", 100)])
+    for pid, r in (("p1", "L"), ("p2", "W"), ("p3", "L")):
+        rules.upsert_leg(bet, pid, {"result": r}, "admin", admin=True)
+    leg = next(l for l in bet["legs"] if l["playerId"] == "p1")
+    leg.update(track={"found": True, "kind": "spread", "team": "DEN", "line": -3.5},
+               live={"value": -1.5, "detail": "Final · NYJ 22 – DEN 24"}, enrichment={"margin": -2})
+    assert commentary.result(leg) == "DEN won by 2. At -3.5 they needed to win by 4 or more."
+    assert commentary._need(3.0) == "lose by 2 or less, or win" and commentary._need(-3.0).startswith("win by 3 or more")
+    rules.settle(bet, 10)
+    calls = []
+
+    def fake_llm(system, prompt, schema, **kw):
+        calls.append(prompt)
+        if len(calls) == 1:
+            t = {"headline": "Won by 0.5, still somehow a loss", "take": "The market laughed."}
+        else:
+            t = {"headline": "Won by 2, needed 4", "take": "Denver at +102. Close isn't a cover."}
+        return {"takes": [{"label": label, **t} for label in ("Bet A", "Bet B")]}
+    monkeypatch.setattr(llm, "structured", fake_llm)
+    monkeypatch.setattr(commentary.slack, "ops", lambda *a, **k: None)
+    ballot = commentary.build(bet, {"p1": {"name": "Zed"}, "p2": {"name": "Yan"}, "p3": {"name": "Xi"}})
+    den = next(b for b in ballot if b["playerId"] == "p1")
+    assert "Result: DEN won by 2." in calls[0]
+    assert len(calls) == 2 and "0.5" in calls[1] and "market" in calls[1]
+    assert den["headline"] == "Won by 2, needed 4"
+    assert "headline" not in next(b for b in ballot if b["playerId"] == "p3")  # its facts have no 2, 4 or 102
