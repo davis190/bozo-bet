@@ -4,6 +4,8 @@ import { pageView, setRole, track } from "./lib/analytics";
 import { handleCallback, login } from "./lib/auth";
 import { useSession, useTheme } from "./lib/session";
 import { Avatar, Spinner } from "./components/ui";
+import { FeedbackLink } from "./components/FeedbackLink";
+import { post } from "./lib/api";
 import Home from "./pages/Home";
 import Vote from "./pages/Vote";
 import History, { BetDetail } from "./pages/History";
@@ -79,6 +81,11 @@ function Shell() {
           <Route path="/auth/callback" element={<Callback />} />
           <Route path="*" element={<div className="card p-6 text-center">🤡 Wrong turn, bozo. <Link to="/" className="text-accent underline">Home</Link></div>} />
         </Routes>
+        {atLeast("viewer") && (
+          <footer className="text-center text-muted pt-8 pb-24">
+            <FeedbackLink send={(b) => post<{ id: string }>("/feedback", b)} />
+          </footer>
+        )}
       </main>
       <nav className="fixed bottom-0 inset-x-0 z-40 border-t border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_88%,transparent)] backdrop-blur-md pb-[env(safe-area-inset-bottom)]" aria-label="Main">
         <div className="mx-auto max-w-2xl grid grid-cols-4">

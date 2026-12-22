@@ -98,6 +98,21 @@ def me(req):
     return {"user": u, "player": me_}
 
 
+@route("POST", "/api/feedback", "viewer")
+def feedback(req):
+    """The footer's "Report a problem or idea" → App Hub feedback (this account's apphub-feedback table + bucket,
+    made by App Hub's StackSet). The reporter is the signed-in user, never a request field."""
+    from . import apphub_feedback
+
+    try:
+        fid = apphub_feedback.web_submit(app="bozobet", body=req.body if isinstance(req.body, dict) else {},
+                                         email=req.user.get("email"))
+    except ValueError as e:
+        raise ApiError(400, str(e)) from None
+    log.info(json.dumps({"event": "feedback_logged", "id": fid}))
+    return {"id": fid}
+
+
 @route("PUT", "/api/me/profile", "player")
 def update_profile(req):
     p = db.get_player(auth.player_id(req.user))
