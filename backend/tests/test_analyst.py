@@ -70,6 +70,23 @@ def test_model_agreeing_with_market_means_no_edge():
     assert kc["fairProb"] == pytest.approx(0.5, abs=0.01)
 
 
+
+def test_our_total_sits_between_book_and_model():
+    c = next(c for c in matchup.candidates(_game()) if c["id"] == "1:over")
+    m, book = c["model"], c["line"]
+    assert m["ourTotal"] == pytest.approx(book + matchup.TOTAL_WEIGHT * (m["total"] - book), abs=0.1)
+    assert "our total" in analyst._cand_line(c) and f"model total" not in analyst._cand_line(c)
+
+
+def test_badge_never_outranks_the_edge():
+    assert analyst.badge("strong", "yes") == "strong"
+    assert analyst.badge("solid", "lean") == "lean"   # 1-3% edge can't wear a check mark
+    assert analyst.badge("strong", "pass") == "pass"
+    assert analyst.badge(None, "yes") == "solid"
+    c = next(c for c in matchup.candidates(_game()) if c["id"] == "1:over")
+    out = analyst.render_cand(1, {**c, "call": "lean"}, {"why": "w", "risk": "QB doubtful", "confidence": "strong"})
+    assert ":thinking_face:" in out and ":warning: QB doubtful" in out
+
 # ---------------- Slack gate
 class Recorder:
     def __init__(self):
@@ -136,3 +153,12 @@ def test_dms_count_but_other_events_pass_through(rec):
 
 def test_clean_strips_mentions():
     assert analyst.clean("<@U0ABC123> give me bets") == "give me bets"
+
+
+def test_leans_top_up_from_other_games():
+    c = lambda eid, kind, edge: {"id": f"{eid}:{kind}", "eventId": eid, "edge": edge}
+    cands = [c("1", "over", 0.04), c("2", "over", 0.005), c("2", "under", -0.02), c("3", "ml", -0.01), c("4", "ml", -0.03)]
+    picks = [cands[0]]
+    leans = analyst._leans(cands, picks, analyst.MIN_SHOWN - len(picks))
+    assert [l["id"] for l in leans] == ["2:over", "3:ml"]  # best per game, never the pick's game, best first
+    assert analyst._leans(cands, cands[:3], 0) == []

@@ -129,8 +129,9 @@ WRITE_SCHEMA = {
         "picks": {"type": "array", "items": {"type": "object", "properties": {
             "id": {"type": "string"},
             "why": {"type": "string", "description": "45 words max: the matchup reasons, citing the data given"},
+            "risk": {"type": "string", "description": "20 words max: the single biggest thing in the data that cuts AGAINST this pick"},
             "confidence": {"type": "string", "enum": ["strong", "solid", "lean", "pass"]}},
-            "required": ["id", "why", "confidence"]}},
+            "required": ["id", "why", "risk", "confidence"]}},
         "watch": {"type": "array", "items": {"type": "string"}, "description": "Up to 3 things that could change the call (injury designations, weather)"},
     },
     "required": ["headline", "take", "picks"],
@@ -145,6 +146,9 @@ WRITER = ("You are the Bozo Bet group's sharp friend: a sports betting analyst w
           "- Never invent numbers, injuries or storylines. Quote only numbers from the data. Don't restate the prices/edges; code shows them.\n"
           "- Mark confidence 'pass' when the edge probably isn't real: e.g. the model's form numbers include a player who is now Out, "
           "or the market moved for news the data shows. Say so.\n"
+          "- 'our number' is the market line nudged toward the model: that is what we believe. Quote it, never a raw model projection.\n"
+          "- 'why' argues FOR the pick only. Anything that points the other way (e.g. a QB/RB Out or Doubtful when the pick is the over or "
+          "that team's side) goes in 'risk'. If that risk is big enough to flip the bet, set confidence 'pass' or 'lean' and say to wait on the news.\n"
           "- The model is crude (book line nudged toward ESPN's projection and points for/against). Be honest when a 'why' is thin.\n"
           "- Short and punchy. Slack mrkdwn only (*bold*, _italic_), no headers or tables.")
 
@@ -181,8 +185,12 @@ def _game_brief(d, rk):
 
 
 def _cand_line(c):
-    return (f"- id={c['id']} | {c['label']} ({_o(c['price'])}) | ours {c['fairProb']:.1%} vs book {c['impliedProb']:.1%} | "
-            f"model margin {c['model']['margin']} (home view) vs market {c['model']['marketMargin']}, model total {c['model']['total']}")
+    m = c["model"]
+    if c["kind"] in ("over", "under"):
+        ours = f"our total {m['ourTotal']} vs book {c['line']} (model leans {'over' if m['ourTotal'] > c['line'] else 'under'})"
+    else:
+        ours = f"our home margin {m['ourMargin']} vs book {m['marketMargin']}"
+    return f"- id={c['id']} | {c['label']} ({_o(c['price'])}) | ours {c['fairProb']:.1%} vs book {c['impliedProb']:.1%} | {ours}"
 
 
 def _prop_line(p):
@@ -231,10 +239,21 @@ def _buy_text(c):
 CONF = {"strong": ":fire:", "solid": ":white_check_mark:", "lean": ":thinking_face:", "pass": ":no_entry_sign:"}
 
 
-def render_cand(i, c, why=None, conf=None):
-    head = f"*{i}. {c['label']} ({_o(c['price'])})* {CONF.get(conf, '')}".rstrip()
+# The badge can't outrank the math: 'strong'/'solid' need a 3%+ edge, 'lean' needs 1%+.
+CAP = {"yes": ("solid", "strong", "lean", "pass"), "lean": ("lean", "pass"), "pass": ("pass",)}
+
+
+def badge(conf, call):
+    allowed = CAP.get(call, ("pass",))
+    return conf if conf in allowed else allowed[0]
+
+
+def render_cand(i, c, pick=None):
+    pick = pick or {}
+    head = f"*{i}. {c['label']} ({_o(c['price'])})* {CONF[badge(pick.get('confidence'), c['call'])]}"
     nums = f"ours {_pct(c['fairProb'])} vs book {_pct(c['impliedProb'])} · edge {c['edge']:+.1%} · {_buy_text(c)}"
-    return f"{head}\n      {nums}" + (f"\n      _{why}_" if why else "")
+    out = f"{head}\n      {nums}" + (f"\n      _{pick['why']}_" if pick.get("why") else "")
+    return out + (f"\n      :warning: {pick['risk']}" if pick.get("risk") else "")
 
 
 def render_prop(p, why=None):
@@ -279,6 +298,21 @@ def _best_per_game(cands):
         if c["edge"] > 0 and (c["eventId"] not in best or c["edge"] > best[c["eventId"]]["edge"]):
             best[c["eventId"]] = c
     return sorted(best.values(), key=lambda c: -c["edge"])
+
+
+MIN_SHOWN = 3  # a slate answer tops up with leans until it shows at least this many bets
+
+
+def _leans(cands, picks, k):
+    """The closest-to-value bet in each game that didn't make the picks, best first."""
+    if k <= 0:
+        return []
+    taken = {c["eventId"] for c in picks}
+    best = {}
+    for c in cands:
+        if c["eventId"] not in taken and (c["eventId"] not in best or c["edge"] > best[c["eventId"]]["edge"]):
+            best[c["eventId"]] = c
+    return sorted(best.values(), key=lambda c: -c["edge"])[:k]
 
 
 def _leader_props(d, sport):
@@ -435,7 +469,7 @@ def answer(text, req, ctx):
         why = {p["id"]: p for p in w["picks"]}
         for i, c in enumerate(shown, 1):
             if c["edge"] > 0 or c["id"] in why:
-                msg.append(render_cand(i, c, why.get(c["id"], {}).get("why"), why.get(c["id"], {}).get("confidence")))
+                msg.append(render_cand(i, c, why.get(c["id"])))
         for p in props:
             msg.append(render_prop(p, why.get(p["id"], {}).get("why")))
         if w.get("watch"):
@@ -453,7 +487,7 @@ def answer(text, req, ctx):
         w = write(text, ds, legs)
         why = {p["id"]: p for p in w["picks"]}
         pl = matchup.parlay(legs)
-        msg = [f"*{w['headline']}*\n{w['take']}"] + [render_cand(i, c, why.get(c["id"], {}).get("why"), why.get(c["id"], {}).get("confidence"))
+        msg = [f"*{w['headline']}*\n{w['take']}"] + [render_cand(i, c, why.get(c["id"]))
                                                     for i, c in enumerate(legs, 1)]
         msg.append(f":ticket: *{len(legs)}-leg parlay*: book ≈ {_o(pl['price'])}, fair {_o(pl.get('fairPrice'))} "
                    f"(hits {_pct(pl['fairProb'])}) · EV {pl['ev']:+.1%} per $. Every leg's vig compounds, so the slip price is the truth.")
@@ -467,13 +501,21 @@ def answer(text, req, ctx):
     thin = not picks
     if thin:  # flat board: still show the closest things to value, labeled as such
         picks = sorted(cands, key=lambda c: -c["edge"])[:min(n, 3)]
-    w = write(text + (" [NOTE: nothing clears a 1% edge; these are just the closest to value, so say so]" if thin else ""), ds, picks)
+    leans = [] if thin else _leans(cands, picks, MIN_SHOWN - len(picks))
+    note = (" [NOTE: nothing clears a 1% edge; these are just the closest to value, so say so]" if thin else
+            f" [NOTE: only {len(picks)} bet(s) clear a 1% edge; ids {', '.join(c['id'] for c in leans)} are leans below that, "
+            "so frame them as leans and point at the number they need]" if leans else "")
+    w = write(text + note, ds, picks + leans)
     why = {p["id"]: p for p in w["picks"]}
-    order = [p["id"] for p in w["picks"]] + [c["id"] for c in picks if c["id"] not in why]
+    rank = {p["id"]: i for i, p in enumerate(w["picks"])}
+    order = lambda group: sorted(group, key=lambda c: rank.get(c["id"], len(rank)))
     msg = [f"*{w['headline']}*\n{w['take']}"]
     if thin:
         msg.append(f":zzz: Nothing in these {len(ds)} games beats the book by 1%+. Closest to value:")
-    msg += [render_cand(i, by_id[cid], why.get(cid, {}).get("why"), why.get(cid, {}).get("confidence")) for i, cid in enumerate(order, 1)]
+    msg += [render_cand(i, c, why.get(c["id"])) for i, c in enumerate(order(picks), 1)]
+    if leans:
+        msg.append(":thinking_face: *Leans* (under a 1% edge at today's price: only at a better number)")
+        msg += [render_cand(i, c, why.get(c["id"])) for i, c in enumerate(order(leans), len(picks) + 1)]
     if w.get("watch"):
         msg.append(":eyes: " + " · ".join(w["watch"]))
     msg.append(FOOTER)
@@ -514,7 +556,7 @@ def _sgp(text, ds, cands, props):
     w = write(text + script, ds, legs, [{**p, "sgpSide": sd} for p, sd in fits])
     why = {p["id"]: p for p in w["picks"]}
     msg = [f"*{w['headline']}*\n{w['take']}"]
-    msg += [render_cand(i, c, why.get(c["id"], {}).get("why"), why.get(c["id"], {}).get("confidence")) for i, c in enumerate(legs, 1)]
+    msg += [render_cand(i, c, why.get(c["id"])) for i, c in enumerate(legs, 1)]
     for i, (p, side_) in enumerate(fits, len(legs) + 1):
         bp = p["buyOver"] if side_ == "over" else p["buyUnder"]
         msg.append(f"*{i}. {p['player']} {side_} {p['label']}* (playable {'up to' if side_ == 'over' else 'from'} {_g(bp)}; projects {p['mu']:g})"

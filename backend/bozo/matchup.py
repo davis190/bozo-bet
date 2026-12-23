@@ -338,9 +338,15 @@ def candidates(d):
                 {"z0": inv_phi(po) + shift, "line0": float(mk["total"]), "sd": m["sdTotal"], "dir": -1})
             add("under", None, f"{d['name']} U {mk['total']}", float(mk["total"]), mk.get("underOdds"),
                 {"z0": inv_phi(pu) - shift, "line0": float(mk["total"]), "sd": m["sdTotal"], "dir": 1})
+    mkt_margin = -mk["homeLine"] if mk.get("homeLine") is not None else None
+    mkt_total = float(mk["total"]) if mk.get("total") is not None else None
     for c in out:
+        # raw model numbers stay for the SGP script; 'our' numbers are what the probabilities actually believe
         c["model"] = {"margin": round(m["margin"], 1), "total": round(m["total"], 1) if m.get("total") else None,
-                      "marketMargin": -mk["homeLine"] if mk.get("homeLine") is not None else None, "sources": m["sources"]}
+                      "marketMargin": mkt_margin, "sources": m["sources"],
+                      "ourMargin": round(mkt_margin + MODEL_WEIGHT * (m["margin"] - mkt_margin), 1) if mkt_margin is not None else None,
+                      "ourTotal": round(mkt_total + TOTAL_WEIGHT * (m["total"] - mkt_total), 1)
+                      if mkt_total is not None and m.get("total") is not None else None}
     return out
 
 
