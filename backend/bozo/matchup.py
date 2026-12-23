@@ -191,14 +191,46 @@ def _starter(league, event_id, abbr):
             row = dict(zip(lab, a.get("stats") or []))
             att = _f((row.get("C/ATT") or "0/0").split("/")[-1]) or 0
             if not best or att > best[0]:
-                best = (att, a["athlete"].get("displayName"), row)
+                best = (att, a["athlete"].get("displayName"), row, a["athlete"].get("id"))
         if best:
             r = best[2]
-            return {"name": best[1], "line": f"{r.get('C/ATT')}, {r.get('YDS')} yds, {r.get('TD')} TD, {r.get('INT')} INT"}
+            return {"name": best[1], "athleteId": str(best[3]), "line": f"{r.get('C/ATT')}, {r.get('YDS')} yds, {r.get('TD')} TD, {r.get('INT')} INT"}
     return None
 
 
-def qb_situation(league, abbr, form, leaders, injuries):
+CORE = "https://sports.core.api.espn.com/v2/sports"
+BENCHED = ("out", "doubtful", "injured reserve", "ir", "suspension")
+
+
+def depth_qbs(league, team_id, season):
+    """-> [{id, name, status}] QBs in depth-chart order (falls back to roster order), with injury status from the roster."""
+    sport, lg = league.split("/")
+    try:
+        roster = games._get(f"{games.BASE}/{league}/teams/{team_id}/roster", ttl_key=_fresh(f"rosterids:{league}:{team_id}", 360))
+    except Exception:
+        log.exception("roster failed %s", team_id)
+        return []
+    qbs = {}
+    for grp in roster.get("athletes") or []:
+        for a in grp.get("items", [grp]):
+            if (a.get("position") or {}).get("abbreviation") == "QB":
+                inj = next((i.get("status") for i in a.get("injuries") or [] if i.get("status")), None)
+                qbs[str(a["id"])] = {"id": str(a["id"]), "name": a.get("displayName"), "status": inj}
+    order = []
+    try:
+        dc = games._get(f"{CORE}/{sport}/leagues/{lg}/seasons/{season}/teams/{team_id}/depthcharts",
+                        ttl_key=_fresh(f"depth:{league}:{team_id}", 360))
+        for it in dc.get("items") or []:
+            for a in sorted(((it.get("positions") or {}).get("qb") or {}).get("athletes") or [], key=lambda x: x.get("rank", 99)):
+                aid = ((a.get("athlete") or {}).get("$ref") or "").split("/athletes/")[-1].split("?")[0]
+                if aid in qbs and aid not in order:
+                    order.append(aid)
+    except Exception:
+        log.exception("depth chart failed %s", team_id)
+    return [qbs[i] for i in order] + [q for i, q in qbs.items() if i not in order]
+
+
+def qb_situation(league, abbr, form, leaders, injuries, depth=None):
     """Who's been starting at QB vs the season's passing leader. change=True means season scoring form is stale."""
     if league not in QB_LEAGUES or not form or not form.get("recent"):
         return None
@@ -222,7 +254,18 @@ def qb_situation(league, abbr, form, leaders, injuries):
            "recent": [f"{g.get('name') or '?'} vs {g['opp']}: {g.get('line') or '?'} ({'W' if g['pf'] > g['pa'] else 'L'} {int(g['pf'])}-{int(g['pa'])})"
                       for g in starts],
            "leaderStatus": hurt["status"] if hurt else None}
-    out["change"] = bool(leader and last and _name_score(leader, last) < 0.9) or (out["leaderStatus"] in ("Out", "Doubtful"))
+    # Who plays Sunday: the top healthy QB on the depth chart (ESPN doesn't name starters; this is the best free signal)
+    healthy = [q for q in depth or [] if (q.get("status") or "").lower() not in BENCHED]
+    exp = healthy[0] if healthy else None
+    if exp:
+        out["expected"] = exp["name"]
+        out["expectedId"] = exp["id"]
+        out["expectedStarts"] = sum(1 for g in starts if g.get("name") and _name_score(exp["name"], g["name"]) >= 0.9)
+    out["depth"] = [f"{q['name']}" + (f" ({q['status']})" if q.get("status") else "") for q in (depth or [])[:4]]
+    if exp:
+        out["change"] = not (leader and _name_score(leader, exp["name"]) >= 0.9)
+    else:
+        out["change"] = bool(leader and last and _name_score(leader, last) < 0.9) or (out["leaderStatus"] in ("Out", "Doubtful"))
     return out
 
 
@@ -300,9 +343,11 @@ def dossier(league, event_id):
         units = list(ex.map(lambda t: _nfl_units(t["id"]), (home, away))) if league == "football/nfl" else [None, None]
     out["form"] = {home["abbr"]: forms[0], away["abbr"]: forms[1]}
     if league in QB_LEAGUES:
+        season = (data.get("header") or {}).get("season", {}).get("year")
         with ThreadPoolExecutor(2) as ex:
-            qbs = list(ex.map(lambda t, f: qb_situation(league, t["abbr"], f, out["leaders"].get(t["abbr"]), out["injuries"].get(t["abbr"])),
-                              (home, away), forms))
+            depths = list(ex.map(lambda t: depth_qbs(league, t["id"], season) if season else [], (home, away)))
+            qbs = list(ex.map(lambda t, f, dp: qb_situation(league, t["abbr"], f, out["leaders"].get(t["abbr"]), out["injuries"].get(t["abbr"]), dp),
+                              (home, away), forms, depths))
         out["qbs"] = {home["abbr"]: qbs[0], away["abbr"]: qbs[1]}
     if any(units):
         out["units"] = {home["abbr"]: units[0], away["abbr"]: units[1]}
@@ -358,16 +403,17 @@ def model(d):
         pf = lambda f: 0.7 * f["pf"] + 0.3 * f["pf5"]
         pa = lambda f: 0.7 * f["pa"] + 0.3 * f["pa5"]
         hp, ap = (pf(hf) + pa(af)) / 2 + edge / 2, (pf(af) + pa(hf)) / 2 - edge / 2
-        margins.append((hp - ap, 0.4))
+        margins.append((hp - ap, 0.4, "points form"))
         total = hp + ap
         sources.append("points form")
     if d.get("espnHomeWinPct") and 0.01 < d["espnHomeWinPct"] < 0.99:
-        margins.append((sds[0] * inv_phi(d["espnHomeWinPct"]), 0.6))
+        margins.append((sds[0] * inv_phi(d["espnHomeWinPct"]), 0.6, "ESPN projection"))
         sources.append("ESPN projection")
     if not margins:
         return None
-    wsum = sum(w for _, w in margins)
-    return {"margin": sum(m * w for m, w in margins) / wsum, "total": total, "sd": sds[0], "sdTotal": sds[1], "sources": sources,
+    wsum = sum(w for _, w, _ in margins)
+    return {"margin": sum(m * w for m, w, _ in margins) / wsum,
+            "parts": [{"source": src, "margin": round(m, 1), "weight": round(w / wsum, 2)} for m, w, src in margins], "total": total, "sd": sds[0], "sdTotal": sds[1], "sources": sources,
             "qbChange": qb_change}
 
 
@@ -414,7 +460,7 @@ def candidates(d):
     for c in out:
         # raw model numbers stay for the SGP script; 'our' numbers are what the probabilities actually believe
         c["model"] = {"margin": round(m["margin"], 1), "total": round(m["total"], 1) if m.get("total") else None,
-                      "marketMargin": mkt_margin, "sources": m["sources"],
+                      "marketMargin": mkt_margin, "sources": m["sources"], "parts": m.get("parts"), "qbChange": m.get("qbChange"),
                       "ourMargin": round(mkt_margin + MODEL_WEIGHT * (m["margin"] - mkt_margin), 1) if mkt_margin is not None else None,
                       "ourTotal": round(mkt_total + TOTAL_WEIGHT * (m["total"] - mkt_total), 1)
                       if mkt_total is not None and m.get("total") is not None else None}

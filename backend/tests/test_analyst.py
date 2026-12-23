@@ -207,3 +207,28 @@ def test_team_abbreviation_beats_name_fragment(monkeypatch):
     monkeypatch.setattr(matchup.games, "as_date", lambda x: x)
     assert [g["id"] for g in matchup.slate("NFL", "d", "d", ["CAR"])] == ["2"]
     assert [g["id"] for g in matchup.slate("NFL", "d", "d", ["Cardinals"])] == ["1"]
+
+
+def test_expected_starter_is_top_healthy_qb_on_depth_chart(monkeypatch):
+    monkeypatch.setattr(matchup, "_starter", lambda lg, eid, abbr: {"name": "Mason Rudolph", "line": "x"})
+    form = {"recent": [{"id": str(i), "opp": "X", "pf": 10, "pa": 20} for i in range(3)]}
+    leaders = [{"cat": "passingYards", "name": "Aaron Rodgers", "id": "1"}]
+    depth = [{"id": "9", "name": "Mason Rudolph", "status": "Out"}, {"id": "7", "name": "Will Howard", "status": None}]
+    q = matchup.qb_situation("football/nfl", "PIT", form, leaders, [], depth)
+    assert q["expected"] == "Will Howard" and q["expectedId"] == "7" and q["expectedStarts"] == 0 and q["change"]
+    # the season leader starting as usual is not a change
+    q = matchup.qb_situation("football/nfl", "PIT", form, leaders, [], [{"id": "1", "name": "Aaron Rodgers", "status": None}])
+    assert not q["change"]
+
+
+def test_qb_prop_follows_the_expected_starter(monkeypatch):
+    seen = []
+    monkeypatch.setattr(matchup, "project_prop", lambda d, ath, key, opp: seen.append((ath["name"], key)) or None)
+    d = {"id": "1", "home": {"abbr": "PIT"}, "away": {"abbr": "CAR"}, "stats": {},
+         "leaders": {"PIT": [{"cat": "passingYards", "name": "Aaron Rodgers", "id": "1", "line": ""}]},
+         "qbs": {"PIT": {"change": True, "expected": "Will Howard", "expectedId": "7"}}}
+    analyst._leader_props(d, "NFL")
+    assert seen == [("Will Howard", "pass_yds")]
+    d["qbs"]["PIT"] = {"change": True}
+    seen.clear(); analyst._leader_props(d, "NFL")
+    assert seen == []  # can't name the starter: no QB prop at all

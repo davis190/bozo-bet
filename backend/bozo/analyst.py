@@ -24,7 +24,7 @@ log = logging.getLogger()
 log.setLevel(logging.INFO)
 
 FN = os.environ.get("ANALYST_FN", "bozo-bet-analyst")
-ASKS = ["picks", "game", "prop", "parlay", "sgp", "confirm", "help", "chat"]
+ASKS = ["picks", "game", "why", "prop", "parlay", "sgp", "confirm", "help", "chat"]
 
 HELP = ("I'm the Bozo analyst (invite-only while I'm tuned). Try:\n"
         "• `give me some solid bets for the NFL slate Sunday`\n"
@@ -95,7 +95,7 @@ ROUTE_SCHEMA = {
     "type": "object",
     "properties": {
         "ask": {"type": "string", "enum": ASKS, "description":
-                "picks = best bets across a slate; game = deep dive on specific game(s); prop = a player stat (player null when they ask about props in general, e.g. 'any props you like?'); parlay = multi-game parlay; "
+                "picks = best bets across a slate; game = deep dive on specific game(s) when they want everything on it; why = ONE question about a line or bet (why is X only -2.5? what are we basing that on? did we factor in Y?); prop = a player stat (player null when they ask about props in general, e.g. 'any props you like?'); parlay = multi-game parlay; "
                 "sgp = same-game parlay; confirm = they give a line/price to check against something already discussed or named; "
                 "help = what can you do; chat = anything else"},
         "sport": {"type": ["string", "null"], "enum": list(games.LEAGUES) + [None]},
@@ -195,7 +195,9 @@ def _game_brief(d, rk):
                          f"({r.get('sacksPerGame', '-')}), 3rd down {u.get('thirdDownPct')}%, RZ TD {u.get('redZoneTDPct')}%, TO diff {u.get('turnoverDiff')}")
         q = (d.get("qbs") or {}).get(abbr)
         if q:
-            lines.append(f"  QB: season passing leader {q['seasonLeader']}" + (f" ({q['leaderStatus']})" if q.get("leaderStatus") else "")
+            lines.append(f"  QB: expected starter {q.get('expected') or 'unknown'} (top healthy QB on ESPN's depth chart; "
+                         f"started {q.get('expectedStarts', '?')} of the last {len(q['recent'])}); depth: {', '.join(q.get('depth') or []) or '?'}")
+            lines.append(f"  QB history: season passing leader {q['seasonLeader']}" + (f" ({q['leaderStatus']})" if q.get("leaderStatus") else "")
                          + f"; started the last {q['streak']}: {q['lastStarter']}" + ("  <-- QB CHANGE" if q.get("change") else "")
                          + " | recent: " + "; ".join(q["recent"]))
         inj = (d.get("injuries") or {}).get(abbr) or []
@@ -349,10 +351,15 @@ def _leader_props(d, sport):
     out = []
     for abbr, rows in (d.get("leaders") or {}).items():
         opp = d["away"]["abbr"] if abbr == d["home"]["abbr"] else d["home"]["abbr"]
+        q = (d.get("qbs") or {}).get(abbr) or {}
         for l in rows:
             key = want.get(l["cat"])
             if not key:
                 continue
+            if key == "pass_yds" and q.get("change"):
+                if not q.get("expectedId"):
+                    continue  # nobody we can name is starting: no QB prop
+                l = {**l, "id": q["expectedId"], "name": q["expected"]}
             try:
                 p = matchup.project_prop(d, {"id": l["id"], "name": l["name"], "team": abbr}, key, (d.get("stats") or {}).get(opp))
             except Exception:
@@ -491,6 +498,106 @@ def _check_claim(req, c, math):
     return f"{out['answer']}\n\n{math}\n:brain: *Your point is {sees}.* {out['impact']}"
 
 
+WHY_SCHEMA = {
+    "type": "object",
+    "properties": {"answer": {"type": "string", "description": "2-4 sentences answering exactly what they asked, from the facts given. "
+                              "If the facts can't answer part of it, say so."}},
+    "required": ["answer"],
+}
+
+WHY = ("You answer one question about one betting line for the Bozo Bet group. Use ONLY the facts given, answer exactly what was asked, "
+       "a little sarcasm is fine. Don't list other bets or props. If a fact is missing (e.g. a QB with no starts), say we don't know.")
+
+
+def _r(x):
+    return "?" if x is None else f"{x:.1f}"
+
+
+def _fmt_m(team_margin, team):
+    """Margin from `team`'s view -> 'CAR by 3.9' / 'PIT by 1.2'."""
+    return f"{team} by {abs(team_margin):.1f}" if team_margin >= 0 else f"other side by {abs(team_margin):.1f}"
+
+
+def _explain(text, req, ctx, sport, d0, d1, new):
+    teams = req.get("teams") or ([req["betTeam"]] if req.get("betTeam") else None)
+    found = matchup.slate(sport, d0, d1, teams)
+    if not found and ctx.get("games"):
+        found = [{"league": g["league"], "id": g["id"]} for g in ctx["games"][:1]]
+    if not found:
+        return ["Which game? Name a team."], new
+    d = matchup.dossiers(found[:1])
+    if not d:
+        return ["Couldn't load that game from ESPN. Try again in a minute."], new
+    d = d[0]
+    cands = matchup.candidates(d)
+    h, a = d["home"]["abbr"], d["away"]["abbr"]
+    team = (req.get("betTeam") or (teams or [None])[0] or "").upper()
+    team = team if team in (h, a) else None
+    kind = req.get("betKind") if req.get("betKind") in ("spread", "ml", "over", "under") else "spread"
+    c = next((x for x in cands if x["kind"] == kind and (kind in ("over", "under") or x["team"] == (team or h))), None) \
+        or next((x for x in cands if x["kind"] == "spread"), None)
+    new["games"] = [{"id": d["id"], "name": d["name"], "league": d["league"]}]
+    new["cands"] = [_slim(x) for x in cands]
+    mk = d.get("market") or {}
+    if not c:
+        return [f"No line posted for {d['name']} yet, so there's nothing to explain."], new
+    m = c["model"]
+    view = c["team"] or h
+    sgn = 1 if view == h else -1  # model margins are from the home view
+    facts, lines = [], []
+
+    # 1. the line
+    opened = f"; {mk['favoriteAtOpen']} was favored when it opened" if mk.get("favoriteAtOpen") else ""
+    lines.append(f"*Book ({mk.get('book') or 'ESPN'}):* {mk.get('details')}, total {mk.get('total')}{opened}")
+
+    # 2. our number and what's in it
+    if kind in ("over", "under"):
+        lines.append(f"*Our total:* {m.get('ourTotal')} vs book {c['line']}")
+    else:
+        ours = m.get("ourMargin")
+        lines.append(f"*Our number:* {_fmt_m(sgn * ours, view)} vs book {_fmt_m(sgn * m['marketMargin'], view)} "
+                     f"(we start at the book and move {matchup.MODEL_WEIGHT:.0%} toward our model)")
+        for p in m.get("parts") or []:
+            what = ("ESPN's win projection, as a margin. ESPN's model rates both offenses, defenses and the QBs"
+                    if p["source"] == "ESPN projection" else "points scored vs allowed, both teams (70% season, 30% last 5)")
+            lines.append(f"   • {p['source']} ({p['weight']:.0%}): {_fmt_m(sgn * p['margin'], view)}: {what}")
+        for src in m.get("sources") or []:
+            if src.startswith("points form dropped"):
+                lines.append(f"   • points form: *switched off*: {src.split('(', 1)[-1].rstrip(')')}, so season scoring says little about this game")
+    lines.append("*Not in our number* (context only): yards, sack rate, red zone, turnovers, weather, non-QB injuries")
+
+    # 3. offense / defense
+    rk = matchup.ranks([d])
+    for abbr in (a, h):
+        f = (d.get("form") or {}).get(abbr) or {}
+        st = (d.get("stats") or {}).get(abbr) or {}
+        lines.append(f"*{abbr}* {f.get('record', '?')}: scores {_r(f.get('pf'))} (last 5: {_r(f.get('pf5'))}), allows {_r(f.get('pa'))} (last 5: {_r(f.get('pa5'))})"
+                     + (f" · {st.get('totalYards'):g} yds/g" if st.get("totalYards") is not None else "")
+                     + (f", allows {st.get('totalYardsAllowed') or st.get('yardsAllowed'):g}" if (st.get('totalYardsAllowed') or st.get('yardsAllowed')) else ""))
+    # 4. QBs and injuries that matter
+    for abbr in (a, h):
+        q = (d.get("qbs") or {}).get(abbr)
+        if q:
+            starter = q.get("expected") or "unknown"
+            note = (f"{q['expectedStarts']} of the last {len(q['recent'])} starts" if q.get("expected") else "nobody healthy we can name")
+            lines.append(f"*{abbr} QB:* {starter} expected ({note}; depth chart: {', '.join(q.get('depth') or []) or '?'})"
+                         + ("  :rotating_light: QB change" if q.get("change") else ""))
+        out = [i for i in (d.get("injuries") or {}).get(abbr, []) if i["status"] in ("Out", "Doubtful")]
+        if out:
+            lines.append(f"   {abbr} out/doubtful: " + ", ".join(f"{i['name']} {i['pos']} ({i['status']})" for i in out[:6]))
+
+    edge = f"{c['label']} ({_o(c['price'])}): ours {_pct(c['fairProb'])} vs book {_pct(c['impliedProb'])} → edge {c['edge']:+.1%}"
+    facts = "\n".join(lines) + f"\n{edge}\n\nRaw game data:\n" + _game_brief(d, rk)
+    try:
+        w = llm.structured(WHY, f"Question: {text}\n\nFacts:\n{facts}", WHY_SCHEMA, task="analyst", max_tokens=500)
+        top = w["answer"]
+    except Exception:
+        log.exception("why writer failed")
+        top = f"Here's what goes into {c['label']}:"
+    msg = f"{top}\n\n" + "\n".join(lines) + f"\n\n*{edge}* → {_call(c['call'])}"
+    return _split(msg), new
+
+
 def _call(c):
     return {"yes": "yes, bet it", "lean": "lean yes, thin", "pass": "pass"}[c]
 
@@ -507,6 +614,8 @@ def answer(text, req, ctx):
     if ask == "confirm":
         return [_confirm(req, new, sport, d0, d1)], new
 
+    if ask == "why":
+        return _explain(text, req, ctx, sport, d0, d1, new)
     if ask == "prop" and not req.get("player"):
         return _props_board(text, req, ctx, sport, d0, d1, new)
     if ask == "prop":
@@ -733,7 +842,7 @@ def handler(event, context):
     try:
         req = route(text, ctx) if text else {"ask": "help"}
         log.info("analyst request %s", req)
-        if req.get("ask") in ("picks", "game", "parlay", "sgp"):
+        if req.get("ask") in ("picks", "game", "why", "parlay", "sgp"):
             slack.post(ch, ":mag: Pulling lines, injuries and form…", thread_ts=thread)
         messages, ctx = answer(text, req, ctx)
     except Exception as e:
