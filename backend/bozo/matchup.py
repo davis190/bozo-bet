@@ -158,7 +158,7 @@ def team_form(league, team_id):
         pf, pa = score(me), score(opp)
         if pf is None or pa is None:
             continue
-        rows.append({"date": e.get("date"), "pf": pf, "pa": pa, "opp": opp["team"].get("abbreviation"), "home": me.get("homeAway") == "home"})
+        rows.append({"id": str(e.get("id")), "date": e.get("date"), "pf": pf, "pa": pa, "opp": opp["team"].get("abbreviation"), "home": me.get("homeAway") == "home"})
     if not rows:
         return None
     rows.sort(key=lambda r: r["date"] or "")
@@ -168,7 +168,62 @@ def team_form(league, team_id):
     return {"gp": len(rows), "record": f"{w}-{len(rows) - w}", "pf": round(mean([r["pf"] for r in rows]), 2),
             "pa": round(mean([r["pa"] for r in rows]), 2), "pf5": round(mean([r["pf"] for r in last]), 2),
             "pa5": round(mean([r["pa"] for r in last]), 2),
-            "last5": [f"{'W' if r['pf'] > r['pa'] else 'L'} {int(r['pf'])}-{int(r['pa'])} {'vs' if r['home'] else '@'} {r['opp']}" for r in last]}
+            "last5": [f"{'W' if r['pf'] > r['pa'] else 'L'} {int(r['pf'])}-{int(r['pa'])} {'vs' if r['home'] else '@'} {r['opp']}" for r in last],
+            "recent": [{"id": r["id"], "opp": r["opp"], "pf": r["pf"], "pa": r["pa"]} for r in reversed(rows[-QB_LOOKBACK:])]}
+
+
+QB_LOOKBACK = 3  # completed games we open box scores for to see who actually started at QB
+QB_LEAGUES = ("football/nfl", "football/college-football")
+
+
+def _starter(league, event_id, abbr):
+    """-> {name, line} for the passer with the most attempts for `abbr` in a finished game."""
+    data = games._get(f"{games.BASE}/{league}/summary?event={event_id}", ttl_key=_fresh(f"final:{league}:{event_id}", 720))
+    for t in (data.get("boxscore") or {}).get("players") or []:
+        if (t.get("team") or {}).get("abbreviation") != abbr:
+            continue
+        st = next((x for x in t.get("statistics") or [] if x.get("name") == "passing"), None)
+        if not st:
+            return None
+        lab = st.get("labels") or []
+        best = None
+        for a in st.get("athletes") or []:
+            row = dict(zip(lab, a.get("stats") or []))
+            att = _f((row.get("C/ATT") or "0/0").split("/")[-1]) or 0
+            if not best or att > best[0]:
+                best = (att, a["athlete"].get("displayName"), row)
+        if best:
+            r = best[2]
+            return {"name": best[1], "line": f"{r.get('C/ATT')}, {r.get('YDS')} yds, {r.get('TD')} TD, {r.get('INT')} INT"}
+    return None
+
+
+def qb_situation(league, abbr, form, leaders, injuries):
+    """Who's been starting at QB vs the season's passing leader. change=True means season scoring form is stale."""
+    if league not in QB_LEAGUES or not form or not form.get("recent"):
+        return None
+    starts = []
+    for g in form["recent"]:
+        try:
+            st = _starter(league, g["id"], abbr)
+        except Exception:
+            log.exception("box score failed %s %s", league, g["id"])
+            st = None
+        starts.append({**g, **(st or {})})
+    leader = next((l["name"] for l in leaders or [] if l["cat"] == "passingYards"), None)
+    last = starts[0].get("name")
+    streak = 0
+    for g in starts:
+        if g.get("name") != last:
+            break
+        streak += 1
+    hurt = next((i for i in injuries or [] if leader and _name_score(leader, i["name"]) >= 0.9), None)
+    out = {"seasonLeader": leader, "lastStarter": last, "streak": streak,
+           "recent": [f"{g.get('name') or '?'} vs {g['opp']}: {g.get('line') or '?'} ({'W' if g['pf'] > g['pa'] else 'L'} {int(g['pf'])}-{int(g['pa'])})"
+                      for g in starts],
+           "leaderStatus": hurt["status"] if hurt else None}
+    out["change"] = bool(leader and last and _name_score(leader, last) < 0.9) or (out["leaderStatus"] in ("Out", "Doubtful"))
+    return out
 
 
 def _market(pc, home, away):
@@ -244,9 +299,22 @@ def dossier(league, event_id):
         forms = list(ex.map(lambda t: team_form(league, t["id"]), (home, away)))
         units = list(ex.map(lambda t: _nfl_units(t["id"]), (home, away))) if league == "football/nfl" else [None, None]
     out["form"] = {home["abbr"]: forms[0], away["abbr"]: forms[1]}
+    if league in QB_LEAGUES:
+        with ThreadPoolExecutor(2) as ex:
+            qbs = list(ex.map(lambda t, f: qb_situation(league, t["abbr"], f, out["leaders"].get(t["abbr"]), out["injuries"].get(t["abbr"])),
+                              (home, away), forms))
+        out["qbs"] = {home["abbr"]: qbs[0], away["abbr"]: qbs[1]}
     if any(units):
         out["units"] = {home["abbr"]: units[0], away["abbr"]: units[1]}
     return out
+
+
+def _team_hit(q, g, pool):
+    """'CAR' means Carolina, not the Cardinals: an exact abbreviation anywhere in the pool beats a name fragment."""
+    abbr = lambda t: (t.get("abbr") or "").lower()
+    if any(q == abbr(t) for x in pool for t in x["teams"]):
+        return any(q == abbr(t) for t in g["teams"])
+    return any(q in (t.get("name") or "").lower() or q in (t.get("short") or "").lower() for t in g["teams"])
 
 
 def slate(sport, date_from, date_to, teams=None, limit=16):
@@ -254,9 +322,7 @@ def slate(sport, date_from, date_to, teams=None, limit=16):
     found = games.find_games(sport, games.as_date(date_from), games.as_date(date_to))
     found = [g for g in found if g.get("state") == "pre"]
     if teams:
-        qs = [t.lower() for t in teams if t]
-        found = [g for g in found if any(q == (t.get("abbr") or "").lower() or q in (t.get("name") or "").lower()
-                                         or q in (t.get("short") or "").lower() for q in qs for t in g["teams"])]
+        found = [g for g in found if any(_team_hit(q, g, found) for q in (t.lower() for t in teams if t))]
     found.sort(key=lambda g: g.get("start") or "")
     return found[:limit]
 
@@ -284,7 +350,11 @@ def model(d):
     hf, af = d["form"].get(d["home"]["abbr"]), d["form"].get(d["away"]["abbr"])
     edge = 0 if d.get("neutral") else HOME_EDGE.get(d["league"], 0)
     margins, sources, total = [], [], None
-    if hf and af and hf["gp"] >= 3 and af["gp"] >= 3:
+    # A new QB makes season scoring form stale: lean on ESPN's projection (which rates QBs) and take no total opinion
+    qb_change = [t for t, q in (d.get("qbs") or {}).items() if q and q.get("change")]
+    if qb_change:
+        sources.append(f"points form dropped (QB change: {', '.join(qb_change)})")
+    elif hf and af and hf["gp"] >= 3 and af["gp"] >= 3:
         pf = lambda f: 0.7 * f["pf"] + 0.3 * f["pf5"]
         pa = lambda f: 0.7 * f["pa"] + 0.3 * f["pa5"]
         hp, ap = (pf(hf) + pa(af)) / 2 + edge / 2, (pf(af) + pa(hf)) / 2 - edge / 2
@@ -297,7 +367,8 @@ def model(d):
     if not margins:
         return None
     wsum = sum(w for _, w in margins)
-    return {"margin": sum(m * w for m, w in margins) / wsum, "total": total, "sd": sds[0], "sdTotal": sds[1], "sources": sources}
+    return {"margin": sum(m * w for m, w in margins) / wsum, "total": total, "sd": sds[0], "sdTotal": sds[1], "sources": sources,
+            "qbChange": qb_change}
 
 
 def candidates(d):

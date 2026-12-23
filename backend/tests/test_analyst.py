@@ -186,3 +186,24 @@ def test_fits_follow_the_script():
     props = [p("pass_yds"), p("rush_yds"), p("rush_yds", "SF"), p("rec_yds")]
     assert [(x["key"], s) for x, s in analyst._fits(d, props, side, over)] == [("pass_yds", "over"), ("rush_yds", "over"), ("rec_yds", "over")]
     assert [(x["key"], s) for x, s in analyst._fits(d, props, None, under)] == [("pass_yds", "under")]
+
+
+def test_qb_change_drops_points_form():
+    g = _game()
+    base = matchup.model(g)
+    assert "points form" in base["sources"]
+    g["qbs"] = {"KC": {"change": True}, "SF": None}
+    m = matchup.model(g)
+    assert m["total"] is None and m["qbChange"] == ["KC"]
+    assert any("QB change: KC" in s for s in m["sources"])
+    assert not any(c["kind"] in ("over", "under") for c in matchup.candidates(g))  # no total opinion with a new QB
+
+
+def test_team_abbreviation_beats_name_fragment(monkeypatch):
+    t = lambda abbr, name: {"abbr": abbr, "name": name, "short": name.split()[-1]}
+    pool = [{"id": "1", "state": "pre", "start": "a", "teams": [t("NO", "New Orleans Saints"), t("ARI", "Arizona Cardinals")]},
+            {"id": "2", "state": "pre", "start": "b", "teams": [t("PIT", "Pittsburgh Steelers"), t("CAR", "Carolina Panthers")]}]
+    monkeypatch.setattr(matchup.games, "find_games", lambda *a: pool)
+    monkeypatch.setattr(matchup.games, "as_date", lambda x: x)
+    assert [g["id"] for g in matchup.slate("NFL", "d", "d", ["CAR"])] == ["2"]
+    assert [g["id"] for g in matchup.slate("NFL", "d", "d", ["Cardinals"])] == ["1"]

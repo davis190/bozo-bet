@@ -113,6 +113,8 @@ ROUTE_SCHEMA = {
         "legs": {"type": ["integer", "null"]},
         "count": {"type": ["integer", "null"], "description": "how many picks they want"},
         "reply": {"type": ["string", "null"], "description": "chat only: a short friendly reply"},
+        "claim": {"type": ["string", "null"], "description": "Their own reasoning or question about the bet, restated plainly "
+                  "(e.g. 'CAR faces a backup QB who played badly last week'). Null when they only give a bet/line/price."},
     },
     "required": ["ask"],
 }
@@ -191,6 +193,11 @@ def _game_brief(d, rk):
         if u:
             lines.append(f"  sack rate allowed {u.get('sackRateAllowed')} ({r.get('sackRateAllowed', '-')}), defensive sacks/g {u.get('sacksPerGame')} "
                          f"({r.get('sacksPerGame', '-')}), 3rd down {u.get('thirdDownPct')}%, RZ TD {u.get('redZoneTDPct')}%, TO diff {u.get('turnoverDiff')}")
+        q = (d.get("qbs") or {}).get(abbr)
+        if q:
+            lines.append(f"  QB: season passing leader {q['seasonLeader']}" + (f" ({q['leaderStatus']})" if q.get("leaderStatus") else "")
+                         + f"; started the last {q['streak']}: {q['lastStarter']}" + ("  <-- QB CHANGE" if q.get("change") else "")
+                         + " | recent: " + "; ".join(q["recent"]))
         inj = (d.get("injuries") or {}).get(abbr) or []
         if inj:
             lines.append("  injuries: " + "; ".join(f"{i['name']} {i['pos']} {i['status']} ({i['detail']})" for i in inj))
@@ -392,7 +399,7 @@ def _confirm(req, ctx, sport, d0, d1):
         note = " Correlated legs hit together more often than this, so treat it as a floor." if pl.get("correlated") else ""
         return (f"*{pl['label']} at {_o(price)}*: we have it hitting {_pct(pl['fairProb'])} vs {_pct(odds.implied_prob(price))} implied "
                 f"→ edge {edge:+.1%}, EV {ev:+.1%} per $ → *{_call(call)}*.{note}")
-    if line is None and req.get("betKind") != "ml":
+    if line is None and req.get("betKind") not in ("ml", "spread", "over", "under") and not req.get("claim"):
         return "Give me the line too (e.g. `255.5 -115` or `KC -2.5 -110`) and I'll run it."
     kind = req.get("betKind") or ("prop" if req.get("player") or ctx.get("ask") == "prop" else None)
     if kind == "prop" or req.get("player"):
@@ -424,13 +431,64 @@ def _confirm(req, ctx, sport, d0, d1):
     match = [c for c in pool if (kind is None or c["kind"] == kind) and (c["kind"] in ("over", "under") or (c.get("team") or "").upper() == team)]
     if kind in ("over", "under") and team:
         match = [c for c in match if team in c["game"].upper()] or match
+    if not match and team:
+        # a team the thread hasn't looked at yet: go get its game
+        ds = matchup.dossiers(matchup.slate(sport, d0, d1, [team])[:1])
+        extra = [_slim(c) for d in ds for c in matchup.candidates(d)]
+        ctx["cands"] = pool + extra
+        match = [c for c in extra if (kind is None or c["kind"] == kind) and (c["kind"] in ("over", "under") or (c.get("team") or "").upper() == team)]
     if not match:
         return "I couldn't match that to a game I've looked at. Say the team and bet type (e.g. `KC -2.5 -110`)."
     c = match[0]
+    if line is None and c["kind"] != "ml":
+        line = c["line"]
+        price = req["odds"] if req.get("odds") is not None else c["price"]
     p = matchup.prob_at(c["lever"], line if c["kind"] != "ml" else None)
     edge, ev, call = matchup.verdict(p, price)
     what = c["label"].rsplit(" ", 1)[0] + (f" {matchup.fmt_line(line)}" if c["kind"] == "spread" else f" {line:g}" if line is not None else "")
-    return f"*{what} ({_o(price)})*: ours {_pct(p)} vs {_pct(odds.implied_prob(price))} implied → edge {edge:+.1%}, EV {ev:+.1%} per $ → *{_call(call)}*"
+    math = f"*{what} ({_o(price)})*: ours {_pct(p)} vs {_pct(odds.implied_prob(price))} implied → edge {edge:+.1%}, EV {ev:+.1%} per $ → *{_call(call)}*"
+    return _check_claim(req, c, math) if req.get("claim") else math
+
+
+CHECK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "answer": {"type": "string", "description": "2-4 sentences answering their point head-on with the data: does it confirm it, "
+                   "contradict it, or can't the data tell? Quote the numbers that settle it."},
+        "modelSees": {"type": "string", "enum": ["yes", "partly", "no"],
+                      "description": "Does OUR number already account for their point?"},
+        "impact": {"type": "string", "description": "1-2 sentences: what their point does to our number and the call, in plain words."},
+    },
+    "required": ["answer", "modelSees", "impact"],
+}
+
+CHECKER = ("You are the Bozo Bet group's sharp friend checking a bettor's reasoning. They asked about a bet and gave a reason. "
+           "Answer THEIR point first, using only the data given. How our number is built: the book's no-vig line nudged toward a model "
+           "(ESPN's win projection 60%, points-for/against form 40%: 70% full season, 30% last 5). ESPN's projection rates QBs; our form "
+           "numbers don't know who played QB. When 'model sources' says points form was dropped for a QB change, our number already "
+           "leans only on ESPN + the market for that. The market always knows the news, so 'the book already priced it' is often the "
+           "honest answer. Be direct, a little sarcastic, never invent facts. Slack mrkdwn only.")
+
+
+def _check_claim(req, c, math):
+    """They gave a reason ('backup QB'): check it against the data and say whether our number already sees it."""
+    try:
+        d = matchup.dossier(c["league"], c["eventId"])
+        full = next((x for x in matchup.candidates(d) if x["id"] == c["id"]), None)
+    except Exception:
+        log.exception("claim dossier failed %s", c.get("eventId"))
+        return math
+    mdl = (full or {}).get("model") or {}
+    body = (f"Their point: {req['claim']}\nBet: {c['label']}\nMath: {math}\n"
+            f"Model sources: {', '.join(mdl.get('sources') or []) or 'none'}; our home margin {mdl.get('ourMargin')} vs book {mdl.get('marketMargin')}"
+            f"; our total {mdl.get('ourTotal')}\n\n" + _game_brief(d, matchup.ranks([d])))
+    try:
+        out = llm.structured(CHECKER, body, CHECK_SCHEMA, task="analyst", max_tokens=700)
+    except Exception:
+        log.exception("claim check failed")
+        return math
+    sees = {"yes": "already in our number", "partly": "partly in our number", "no": "not in our number"}[out["modelSees"]]
+    return f"{out['answer']}\n\n{math}\n:brain: *Your point is {sees}.* {out['impact']}"
 
 
 def _call(c):
