@@ -32,7 +32,7 @@ HELP = ("I'm the Bozo analyst (invite-only while I'm tuned). Try:\n"
         "• `Mahomes passing yards`, then reply in the thread with `255.5 -115` and I'll confirm\n"
         "• `build me a 3-leg parlay for tonight's NBA games`\n"
         "• `SGP for the Niners game`\n"
-        "In a channel, @mention me on follow-ups too (in DMs, just reply).\n"
+        "Follow-ups in my thread don't need the @mention.\n"
         "Numbers come from code (book line tilted toward ESPN's projection + recent form). I explain them; I don't make them up.")
 
 
@@ -42,12 +42,27 @@ def allowed_users(settings=None):
     return {u.strip() for u in re.split(r"[,\s]+", raw) if u.strip()}
 
 
+def _thread_followup(payload, e):
+    """A plain reply (no @mention) from an analyst user inside a thread the analyst already answered."""
+    if e.get("type") != "message" or e.get("channel_type") not in ("channel", "group") or not e.get("thread_ts"):
+        return False
+    if e.get("bot_id") or e.get("subtype") or not e.get("user"):
+        return False
+    bot = next((a.get("user_id") for a in payload.get("authorizations") or [] if a.get("user_id")), None)
+    text = e.get("text") or ""
+    if (f"<@{bot}" if bot else "<@") in text:
+        return False  # Slack also sends this one as an app_mention; answer it once, there
+    if e["user"] not in allowed_users():
+        return False  # everyone else's thread chatter is just chatter
+    return bool(db.get_analyst_thread(e["channel"], e["thread_ts"]))
+
+
 def on_slack_event(payload, headers):
     """-> True when this event was for the analyst (handled or deliberately ignored), False to let others look at it."""
     e = payload.get("event") or {}
     kind = e.get("type")
     is_dm = kind == "message" and e.get("channel_type") == "im"
-    if kind != "app_mention" and not is_dm:
+    if kind != "app_mention" and not is_dm and not _thread_followup(payload, e):
         return False
     if e.get("bot_id") or e.get("subtype") or not e.get("user"):
         return True  # our own posts, edits, joins: never answer those
@@ -80,7 +95,7 @@ ROUTE_SCHEMA = {
     "type": "object",
     "properties": {
         "ask": {"type": "string", "enum": ASKS, "description":
-                "picks = best bets across a slate; game = deep dive on specific game(s); prop = a player stat; parlay = multi-game parlay; "
+                "picks = best bets across a slate; game = deep dive on specific game(s); prop = a player stat (player null when they ask about props in general, e.g. 'any props you like?'); parlay = multi-game parlay; "
                 "sgp = same-game parlay; confirm = they give a line/price to check against something already discussed or named; "
                 "help = what can you do; chat = anything else"},
         "sport": {"type": ["string", "null"], "enum": list(games.LEAGUES) + [None]},
@@ -130,7 +145,7 @@ WRITE_SCHEMA = {
         "picks": {"type": "array", "items": {"type": "object", "properties": {
             "id": {"type": "string"},
             "why": {"type": "string", "description": "45 words max: the matchup reasons, citing the data given"},
-            "risk": {"type": "string", "description": "20 words max: the single biggest thing in the data that cuts AGAINST this pick"},
+            "risk": {"type": "string", "description": "20 words max: the single biggest matchup/injury/weather fact FROM THE DATA GIVEN that cuts AGAINST this pick. Never the edge or price math, never outside knowledge"},
             "confidence": {"type": "string", "enum": ["strong", "solid", "lean", "pass"]}},
             "required": ["id", "why", "risk", "confidence"]}},
         "watch": {"type": "array", "items": {"type": "string"}, "description": "Up to 3 things that could change the call (injury designations, weather)"},
@@ -144,7 +159,7 @@ WRITER = ("You are the Bozo Bet group's sharp friend: a sports betting analyst w
           "- Only use candidate/prop ids from the list. Write one pick entry for EVERY id listed (the count is given), in the order you'd bet them.\n"
           "- 'ours' below 'book' means negative edge at this price: that's not a bet. Use 'pass', or 'lean' only while pointing at the better "
           "number it needs (the buy point). Never call a negative-edge bet a real lean.\n"
-          "- Never invent numbers, injuries or storylines. Quote only numbers from the data. Don't restate the prices/edges; code shows them.\n"
+          "- Never invent numbers, injuries, matchups or storylines (no player names or roles that aren't in the data). Quote only numbers from the data. Don't restate the prices/edges; code shows them.\n"
           "- Mark confidence 'pass' when the edge probably isn't real: e.g. the model's form numbers include a player who is now Out, "
           "or the market moved for news the data shows. Say so.\n"
           "- 'our number' is the market line nudged toward the model: that is what we believe. Quote it, never a raw model projection.\n"
@@ -172,7 +187,7 @@ def _game_brief(d, rk):
         u = (d.get("units") or {}).get(abbr) or {}
         lines.append(f"{abbr}: {f.get('record', '?')}, scores {f.get('pf')} / allows {f.get('pa')} per game (last 5: {', '.join(f.get('last5') or [])})")
         if st:
-            lines.append("  per game (rank on slate): " + ", ".join(f"{k} {v} ({r.get(k, '-')})" for k, v in st.items() if v is not None))
+            lines.append("  per game (rank on slate, 1 = BEST: most for offense, fewest for anything 'allowed'): " + ", ".join(f"{k} {v} ({r.get(k, '-')})" for k, v in st.items() if v is not None))
         if u:
             lines.append(f"  sack rate allowed {u.get('sackRateAllowed')} ({r.get('sackRateAllowed', '-')}), defensive sacks/g {u.get('sacksPerGame')} "
                          f"({r.get('sacksPerGame', '-')}), 3rd down {u.get('thirdDownPct')}%, RZ TD {u.get('redZoneTDPct')}%, TO diff {u.get('turnoverDiff')}")
@@ -197,6 +212,8 @@ def _cand_line(c):
 def _prop_line(p):
     adj = f", opponent {p['oppAdj']['stat']} {p['oppAdj']['oppValue']} (x{p['oppAdj']['factor']})" if p.get("oppAdj") else ""
     leg = f" | SGP LEG: the {p['sgpSide'].upper()}, because it fits the game script" if p.get("sgpSide") else ""
+    if p.get("script"):
+        leg += f" (the model leans {p['script']} in this game)"
     return (f"- id={p['id']} | {p['player']} ({p['team']} {p.get('pos') or ''}) {p['label']}: projects {p['mu']} ± {p['sd']} "
             f"over {p['games']} games (season {p['seasonAvg']}, last 5 {p['last5']}){adj}; over playable to {p['buyOver']}, under from {p['buyUnder']}{leg}")
 
@@ -301,6 +318,8 @@ def _best_per_game(cands):
     return sorted(best.values(), key=lambda c: -c["edge"])
 
 
+PROP_GAMES = 8   # the props board looks at this many games at most (each one pulls a few game logs)
+PROP_SHOWN = 6   # and shows this many props
 MIN_SHOWN = 3  # a slate answer tops up with leans until it shows at least this many bets
 
 
@@ -430,6 +449,8 @@ def answer(text, req, ctx):
     if ask == "confirm":
         return [_confirm(req, new, sport, d0, d1)], new
 
+    if ask == "prop" and not req.get("player"):
+        return _props_board(text, req, ctx, sport, d0, d1, new)
     if ask == "prop":
         d, p = _find_prop(req, ctx, sport, d0, d1)
         if not p:
@@ -524,34 +545,90 @@ def answer(text, req, ctx):
     return _split("\n\n".join(msg)), new
 
 
-def _sgp(text, ds, cands, props):
-    """Same-game parlay: the side and the total the model likes, plus props that fit the same game script."""
-    d = ds[0]
+def _script(d, cands):
+    """-> (side, total) candidates the model leans toward for this game, by its own numbers vs the market (not edge after juice)."""
     game = [c for c in cands if c["eventId"] == d["id"]]
-    # The script follows the model's own numbers vs the market (margin vs spread, total vs total), not edge after juice:
-    # SGP legs are judged by how well they fit one story
     mdl = game[0]["model"] if game else {}
     side = total = None
     if mdl.get("marketMargin") is not None:
-        fav_home = mdl["margin"] >= mdl["marketMargin"]
-        team = d["home"]["abbr"] if fav_home else d["away"]["abbr"]
+        team = d["home"]["abbr"] if mdl["margin"] >= mdl["marketMargin"] else d["away"]["abbr"]
         side = next((c for c in game if c["kind"] == "spread" and c["team"] == team), None)
     mk_total = next((c["line"] for c in game if c["kind"] in ("over", "under")), None)
     if mdl.get("total") is not None and mk_total is not None:
         total = next((c for c in game if c["kind"] == ("over" if mdl["total"] > mk_total else "under")), None)
-    legs = [c for c in (side, total) if c]
+    return side, total
+
+
+def _fits(d, props, side, total):
+    """-> [(prop, 'over'|'under')] for props that ride the same game script as the side/total."""
     fits = []
-    script_over = total and total["kind"] == "over"
     for p in props:
         if p["eventId"] != d["id"]:
             continue
-        if script_over and p["key"] in ("pass_yds", "rec_yds", "points"):
+        if total and total["kind"] == "over" and p["key"] in ("pass_yds", "rec_yds", "points"):
             fits.append((p, "over"))
         elif side and p["team"] == side["team"] and p["key"] == "rush_yds":
             fits.append((p, "over"))  # the side we like should be running the clock late
         elif total and total["kind"] == "under" and p["key"] in ("pass_yds",):
             fits.append((p, "under"))
-    fits = fits[:3]
+    return fits
+
+
+def _sidelined(d, p):
+    """The player's injury entry if he's Out/Doubtful (no point projecting a prop he won't play)."""
+    inj = next((i for i in (d.get("injuries") or {}).get(p["team"], []) if matchup._name_score(p["player"], i["name"]) >= 0.9), None)
+    return inj if inj and (inj.get("status") or "").lower() in ("out", "doubtful", "injured reserve") else None
+
+
+def _props_board(text, req, ctx, sport, d0, d1, new):
+    """'what about props?' with no player named: props that fit each game's script, for the thread's games (or the slate)."""
+    found = matchup.slate(sport, d0, d1, req.get("teams") or None)
+    ids = {g["id"] for g in ctx.get("games") or []}
+    if ids and not req.get("teams"):
+        found = [g for g in found if g["id"] in ids] or found
+    if not found:
+        return [f"No upcoming {sport} games {d0}..{d1} to pull props from."], new
+    ds = matchup.dossiers(found[:PROP_GAMES])
+    cands = [c for d in ds for c in matchup.candidates(d)]
+    with ThreadPoolExecutor(4) as ex:
+        per_game = list(ex.map(lambda d: _leader_props(d, sport), ds))
+    picks = []
+    for d, props in zip(ds, per_game):
+        props = [p for p in props if not _sidelined(d, p)]
+        side, total = _script(d, cands)
+        fits = _fits(d, props, side, total)
+        lean_txt = " and ".join(c["label"] for c in (side, total) if c)
+        fits = [({**p, "script": lean_txt}, sd) for p, sd in fits]
+        # strongest matchup first: how far the projection sits from the player's own season average, in the script's direction
+        lean = lambda f: (f[0]["mu"] - f[0]["seasonAvg"]) / max(f[0]["sd"], 1) * (1 if f[1] == "over" else -1)
+        picks += sorted(fits, key=lean, reverse=True)[:2]
+    if not picks:
+        return ["Nothing on the props side lines up with a game script I like here. Name a player and stat and I'll project it anyway."], new
+    picks = picks[:PROP_SHOWN]
+    note = (" [PROPS BOARD: these props ride the game script the model leans toward (its side/total vs the market). "
+            "Each prop's 'why' should tie it to that game's lean and the matchup. No book prices yet, so no edge claims.]")
+    w = write(text + note, ds, [], [{**p, "sgpSide": sd} for p, sd in picks])
+    why = {p["id"]: p for p in w["picks"]}
+    msg = [f"*{w['headline']}*\n{w['take']}"]
+    for i, (p, sd) in enumerate(picks, 1):
+        bp = p["buyOver"] if sd == "over" else p["buyUnder"]
+        pk = why.get(p["id"]) or {}
+        msg.append(f"*{i}. {p['player']} {sd.upper()} {p['label']}* ({p['team']}): projects *{p['mu']:g}* "
+                   f"(season {p['seasonAvg']:g}) · playable {'up to' if sd == 'over' else 'from'} *{_g(bp)}*"
+                   + (f"\n      _{pk['why']}_" if pk.get("why") else "") + (f"\n      :warning: {pk['risk']}" if pk.get("risk") else ""))
+    msg.append("Give me a line + price (e.g. `Allen 245.5 -115`) and I'll confirm it.")
+    msg.append(FOOTER)
+    new["props"] = [p for p, _ in picks]
+    new["games"] = [{"id": d["id"], "name": d["name"], "league": d["league"]} for d in ds]
+    return _split("\n\n".join(msg)), new
+
+
+def _sgp(text, ds, cands, props):
+    """Same-game parlay: the side and the total the model likes, plus props that fit the same game script."""
+    d = ds[0]
+    side, total = _script(d, cands)
+    legs = [c for c in (side, total) if c]
+    fits = _fits(d, props, side, total)[:3]
     script = (f" [SGP: the game script is {side['label'] if side else '?'} + {total['label'] if total else '?'}. Judge each leg by how it fits "
               "that script and say what has to happen for it to cash. Standalone edge matters less here.]")
     w = write(text + script, ds, legs, [{**p, "sgpSide": sd} for p, sd in fits])

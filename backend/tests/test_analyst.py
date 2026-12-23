@@ -104,6 +104,7 @@ def rec(monkeypatch):
         r.claimed.add(key)
         return True
     monkeypatch.setattr(analyst.db, "claim_event", claim)
+    monkeypatch.setattr(analyst.db, "get_analyst_thread", lambda ch, ts: {"ask": "picks"} if ts == "9.9" else None)
     monkeypatch.setattr(analyst.slack, "post", lambda ch, text, thread_ts=None, **k: r.posts.append((ch, text)))
     monkeypatch.setattr(analyst.slack, "ops", lambda text, settings=None, **k: r.ops.append(text))
 
@@ -162,3 +163,26 @@ def test_leans_top_up_from_other_games():
     leans = analyst._leans(cands, picks, analyst.MIN_SHOWN - len(picks))
     assert [l["id"] for l in leans] == ["2:over", "3:ml"]  # best per game, never the pick's game, best first
     assert analyst._leans(cands, cands[:3], 0) == []
+
+
+
+def _reply(user="UCLAYTON", thread="9.9", text="what about player props?"):
+    return {"type": "event_callback", "event_id": f"Ev-r-{user}-{thread}-{len(text)}", "authorizations": [{"user_id": "UBOT"}],
+            "event": {"type": "message", "channel_type": "channel", "user": user, "channel": "C1", "ts": "9.95", "thread_ts": thread, "text": text}}
+
+
+def test_thread_followup_without_mention(rec):
+    assert analyst.on_slack_event(_reply(), {}) and len(rec.invokes) == 1
+    assert not analyst.on_slack_event(_reply(thread="1.0"), {})            # not an analyst thread: leave it for reactions
+    assert not analyst.on_slack_event(_reply(user="USOMEONE"), {})        # other people's thread chatter
+    assert not analyst.on_slack_event(_reply(text="<@UBOT> props?"), {})  # the app_mention copy answers that one
+    assert len(rec.invokes) == 1 and not rec.posts
+
+
+def test_fits_follow_the_script():
+    d = {"id": "1"}
+    p = lambda key, team="KC": {"eventId": "1", "key": key, "team": team}
+    side, over, under = {"team": "KC"}, {"kind": "over"}, {"kind": "under"}
+    props = [p("pass_yds"), p("rush_yds"), p("rush_yds", "SF"), p("rec_yds")]
+    assert [(x["key"], s) for x, s in analyst._fits(d, props, side, over)] == [("pass_yds", "over"), ("rush_yds", "over"), ("rec_yds", "over")]
+    assert [(x["key"], s) for x, s in analyst._fits(d, props, None, under)] == [("pass_yds", "under")]
