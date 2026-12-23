@@ -64,6 +64,7 @@ Resources:
       TableName: bozo-bet
       BillingMode: PAY_PER_REQUEST
       PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }  # Slack event dedupe + analyst threads expire
       AttributeDefinitions:
         - { AttributeName: pk, AttributeType: S }
         - { AttributeName: sk, AttributeType: S }
@@ -196,6 +197,9 @@ Resources:
             - Effect: Allow
               Action: lambda:InvokeFunction
               Resource: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:bozo-bet-scouting"
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:bozo-bet-analyst"
       Events:
         Authed:
           Type: HttpApi
@@ -280,6 +284,31 @@ Resources:
             - Effect: Allow
               Action: secretsmanager:GetSecretValue
               Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:bozobet/slack-*"
+
+  AnalystFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: bozo-bet-analyst
+      CodeUri: backend/
+      Handler: bozo.analyst.handler
+      Timeout: 300
+      MemorySize: 1024
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow
+              Action: [bedrock:InvokeModel, bedrock:Converse]
+              Resource: "*"
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:bozobet/slack-*"
+
+  AnalystInvokeConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref AnalystFunction
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0  # a retry would post the answer twice
 
   SchedulerRole:
     Type: AWS::IAM::Role

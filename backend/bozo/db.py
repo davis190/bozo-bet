@@ -9,13 +9,17 @@ BET#<id>    / VOTE#<voter>   VOTE / <date>#<id>        bozo vote
 BET#<id>    / RX#<pid>#<emoji>#<slackUser>  RX / ...     one emoji reaction on a leg's Slack post
 SLACKMSG#<channel>#<ts> / META                          which leg a Slack post is about
 SETTINGS    / GLOBAL                                   app settings
+EVENT#<id>  / META                                     Slack event already handled (ttl 1 day)
+ANALYST#THREAD#<channel>#<ts> / META                   analyst thread context for follow-ups (ttl 7 days)
+ANALYST#PICK / <date>#<candidate id>  ANALYSTPICK / <date>   a suggestion the analyst made, for grading later
 """
 import os
+import time
 
 import boto3
 from boto3.dynamodb.conditions import Attr, Key
 
-from .util import from_dynamo, to_dynamo
+from .util import from_dynamo, now_iso, to_dynamo, today_ct
 
 _table = None
 
@@ -204,6 +208,7 @@ DEFAULT_SETTINGS = {
     "oracleDailyLimit": 10,
     "trackerDefaultMinutes": 30,
     "trackerMaxRunsPerDay": 40,
+    "analystSlackUsers": "",  # Slack user ids (U…) the analyst answers; everyone else is turned away
 }
 
 
@@ -220,3 +225,30 @@ def batch_put(items):
     with table().batch_writer() as w:
         for i in items:
             w.put_item(Item=to_dynamo(i))
+
+
+# ---------- analyst ----------
+def claim_event(key, ttl_days=1):
+    """True the first time a key is seen (Slack retries, one-per-day notes); False after."""
+    try:
+        table().put_item(Item={"pk": f"EVENT#{key}", "sk": "META", "ttl": int(time.time()) + ttl_days * 86400},
+                         ConditionExpression="attribute_not_exists(pk)")
+        return True
+    except table().meta.client.exceptions.ConditionalCheckFailedException:
+        return False
+
+
+def get_analyst_thread(channel, ts):
+    item = _strip(table().get_item(Key={"pk": f"ANALYST#THREAD#{channel}#{ts}", "sk": "META"}).get("Item"))
+    if item:
+        item.pop("ttl", None)
+    return item
+
+
+def put_analyst_thread(channel, ts, ctx):
+    table().put_item(Item=to_dynamo({**ctx, "pk": f"ANALYST#THREAD#{channel}#{ts}", "sk": "META", "ttl": int(time.time()) + 7 * 86400}))
+
+
+def put_analyst_picks(picks):
+    batch_put([{"pk": "ANALYST#PICK", "sk": f"{today_ct()}#{p['id']}", "gsi1pk": "ANALYSTPICK", "gsi1sk": today_ct(),
+                "createdAt": now_iso(), **p} for p in picks])

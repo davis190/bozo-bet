@@ -720,6 +720,8 @@ function Settings() {
           <Field label="#main channel ID (everyone)"><input className="input font-mono text-xs" placeholder="C0…" value={data.slackChannelMain} onChange={(e) => set("slackChannelMain", e.target.value.trim())} /></Field>
           <Field label="#ops channel ID (tracker runs, errors, new logins)"><input className="input font-mono text-xs" placeholder="C0…" value={data.slackChannelOps} onChange={(e) => set("slackChannelOps", e.target.value.trim())} /></Field>
           <div className="text-xs text-muted">Channel ID is at the bottom of the channel's About tab. Invite the bot to both. Save first, then test.</div>
+          <Field label="Analyst Slack user IDs (only these people get answers from @bozo-bet)"><input className="input font-mono text-xs" placeholder="U0…, U0…" value={data.analystSlackUsers ?? ""} onChange={(e) => set("analystSlackUsers", e.target.value.trim())} /></Field>
+          <div className="text-xs text-muted">Don't know yours? @mention the bot once; #ops will post your ID.</div>
           <button className="btn btn-ghost" onClick={() => run(async () => {
             const r = await post<{ main: boolean; ops: boolean }>("/admin/slack-test", {});
             if (!r.main || !r.ops) throw new Error(`Couldn't post to ${[!r.main && "main", !r.ops && "ops"].filter(Boolean).join(" + ")}. Is the bot in the channel?`);

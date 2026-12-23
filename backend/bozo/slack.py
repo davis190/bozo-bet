@@ -51,6 +51,11 @@ def _post(channel, text, thread_ts=None, broadcast=False, **extra):
         return None
 
 
+def post(channel, text, thread_ts=None, **kw):
+    """Post anywhere the bot can see (a DM or thread reply) -> ts or None."""
+    return _post(channel, text, thread_ts=thread_ts, **kw)
+
+
 def main(text, settings=None, **kw):
     return _post((settings or db.get_settings()).get("slackChannelMain"), text, **kw)
 

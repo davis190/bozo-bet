@@ -35,6 +35,9 @@ DEFAULT_MODELS = {
     "scout": SONNET,                     # player scouting reports; picks splits by id, so the numbers stay ours
     "scout_fallback": HAIKU,
     "writer": SONNET,                    # recaps / scouting reports (not yet evaluated)
+    "analyst_route": HAIKU,              # Slack message -> typed analyst request
+    "analyst": SONNET,                   # analyst write-up; picks candidates by id, numbers stay ours (not yet evaluated)
+    "analyst_fallback": HAIKU,
 }
 MODELS = {**DEFAULT_MODELS, **json.loads(os.environ.get("LLM_MODELS") or "{}")}
 

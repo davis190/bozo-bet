@@ -7,7 +7,7 @@ import re
 
 import boto3
 
-from . import auth, commentary, db, llm, reactions, scouting, slack, stats, views
+from . import analyst, auth, commentary, db, llm, reactions, scouting, slack, stats, views
 from . import bets as rules
 from .util import ApiError, new_id, now_iso, response, today_ct
 
@@ -344,9 +344,11 @@ def admin_reload(req):
 
 @route("POST", "/public/slack/events")
 def slack_events(req):
-    """Slack Events API (reactions on leg posts). Signed by Slack, so no login."""
+    """Slack Events API: reactions on leg posts, and @mentions/DMs for the analyst. Signed by Slack, so no login."""
     if not reactions.verify(req.headers, req.raw):
         raise ApiError(401, "bad signature")
+    if req.body.get("type") == "event_callback" and analyst.on_slack_event(req.body, req.headers):
+        return {"ok": True}
     return reactions.handle(req.body)
 
 

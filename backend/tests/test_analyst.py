@@ -1,0 +1,138 @@
+import pytest
+
+from bozo import analyst, matchup, odds
+
+
+# ---------------- math
+def test_novig_removes_juice():
+    a, b = matchup.novig(-110, -110)
+    assert a == pytest.approx(0.5) and b == pytest.approx(0.5)
+    a, b = matchup.novig(-181, 151)
+    assert a + b == pytest.approx(1)
+
+
+def test_prob_at_moves_with_the_line():
+    spread = {"z0": 0.0, "line0": 3.0, "sd": 13.5, "dir": 1}  # dog +3 at a coin flip
+    assert matchup.prob_at(spread) == pytest.approx(0.5)
+    assert matchup.prob_at(spread, 3.5) > 0.5 > matchup.prob_at(spread, 2.5)
+    over = {"z0": 0.0, "line0": 45.0, "sd": 10.0, "dir": -1}
+    assert matchup.prob_at(over, 44) > 0.5 > matchup.prob_at(over, 46)
+
+
+def test_buy_point_clears_breakeven_plus_margin():
+    over = {"z0": 0.0, "line0": 250.0, "sd": 70.0, "dir": -1}  # prop: projects 250
+    bp = matchup.buy_point(over)
+    assert bp < 250 and bp % 0.5 == 0
+    assert matchup.prob_at(over, bp) >= matchup.target(-110)
+    under = {**over, "dir": 1}
+    bu = matchup.buy_point(under)
+    assert bu > 250 and matchup.prob_at(under, bu) >= matchup.target(-110)
+
+
+def test_poisson_prop():
+    lv = {"lam": 2.7, "line0": 1.5, "dir": -1}
+    p_over_15 = matchup.prob_at(lv, 1.5)  # P(X >= 2)
+    assert p_over_15 == pytest.approx(1 - 2.718281828 ** -2.7 * (1 + 2.7), rel=1e-6)
+    assert matchup.prob_at({**lv, "dir": 1}, 1.5) == pytest.approx(1 - p_over_15)
+    assert matchup.buy_point(lv) == 1.5 and matchup.buy_point({**lv, "dir": 1}) == 3.5
+
+
+def test_verdict_and_parlay():
+    edge, ev, call = matchup.verdict(0.58, -115)
+    assert call == "yes" and edge == pytest.approx(0.58 - odds.implied_prob(-115), abs=1e-4)
+    assert matchup.verdict(0.5, -110)[2] == "pass"
+    pl = matchup.parlay([{"fairProb": 0.55, "price": -110}, {"fairProb": 0.55, "price": -110}])
+    assert pl["price"] == 264 and pl["fairProb"] == pytest.approx(0.3025)
+
+
+def _game(espn=0.40, home_line=3.0):
+    form = {"gp": 14, "pf": 24.0, "pa": 17.0, "pf5": 20.0, "pa5": 16.6}
+    return {"id": "1", "league": "football/nfl", "name": "SF @ KC", "start": "2026-12-27T21:25Z", "neutral": False,
+            "home": {"abbr": "KC", "id": "12"}, "away": {"abbr": "SF", "id": "25"}, "espnHomeWinPct": espn,
+            "form": {"KC": form, "SF": {**form, "pf": 30.5, "pa": 19.9, "pf5": 29.2, "pa5": 16.6}},
+            "market": {"homeLine": home_line, "spreadOdds": {"KC": -110, "SF": -110}, "ml": {"KC": 150, "SF": -180},
+                       "total": 46.5, "overOdds": -110, "underOdds": -110}}
+
+
+def test_candidates_anchor_on_market():
+    cands = {c["id"]: c for c in matchup.candidates(_game())}
+    kc, sf = cands["1:spread:KC"], cands["1:spread:SF"]
+    assert kc["fairProb"] + sf["fairProb"] == pytest.approx(1, abs=1e-6)
+    assert abs(kc["fairProb"] - 0.5) < 0.08  # the model only tilts the book; it never runs away from it
+    assert cands["1:over"]["fairProb"] + cands["1:under"]["fairProb"] == pytest.approx(1, abs=1e-6)
+
+
+def test_model_agreeing_with_market_means_no_edge():
+    # ESPN's projection is exactly what a 3-point home dog implies, and there's no form to add: no tilt
+    g = _game(espn=matchup.phi(-3 / 13.5))
+    g["form"] = {"KC": None, "SF": None}
+    kc = next(c for c in matchup.candidates(g) if c["id"] == "1:spread:KC")
+    assert kc["fairProb"] == pytest.approx(0.5, abs=0.01)
+
+
+# ---------------- Slack gate
+class Recorder:
+    def __init__(self):
+        self.posts, self.ops, self.invokes, self.claimed = [], [], [], set()
+
+
+@pytest.fixture
+def rec(monkeypatch):
+    r = Recorder()
+    monkeypatch.setattr(analyst.db, "get_settings", lambda: {"analystSlackUsers": "UCLAYTON"})
+
+    def claim(key, ttl_days=1):
+        if key in r.claimed:
+            return False
+        r.claimed.add(key)
+        return True
+    monkeypatch.setattr(analyst.db, "claim_event", claim)
+    monkeypatch.setattr(analyst.slack, "post", lambda ch, text, thread_ts=None, **k: r.posts.append((ch, text)))
+    monkeypatch.setattr(analyst.slack, "ops", lambda text, settings=None, **k: r.ops.append(text))
+
+    class FakeLambda:
+        def invoke(self, **kw):
+            r.invokes.append(kw)
+    monkeypatch.setattr(analyst.boto3, "client", lambda name: FakeLambda())
+    return r
+
+
+def _ev(user="UCLAYTON", **extra):
+    return {"type": "event_callback", "event_id": f"Ev-{user}-{len(extra)}",
+            "event": {"type": "app_mention", "user": user, "channel": "C1", "ts": "1.1", "text": "<@UBOT> bets for sunday", **extra}}
+
+
+def test_only_allowlisted_user_gets_an_answer(rec):
+    assert analyst.on_slack_event(_ev(), {}) is True
+    assert len(rec.invokes) == 1 and not rec.posts
+    assert analyst.on_slack_event(_ev("UFRIEND"), {}) is True
+    assert len(rec.invokes) == 1  # never reaches the analyst
+    assert rec.posts and "invite-only" in rec.posts[0][1] and "UFRIEND" in rec.ops[0]
+    analyst.on_slack_event({**_ev("UFRIEND"), "event_id": "other"}, {})
+    assert len(rec.posts) == 1  # one brush-off per person per day
+
+
+def test_empty_allowlist_answers_nobody(rec, monkeypatch):
+    monkeypatch.setattr(analyst.db, "get_settings", lambda: {"analystSlackUsers": ""})
+    analyst.on_slack_event(_ev(), {})
+    assert not rec.invokes
+
+
+def test_ignores_bots_retries_and_duplicates(rec):
+    assert analyst.on_slack_event(_ev(bot_id="B1"), {}) is True
+    assert analyst.on_slack_event(_ev(), {"X-Slack-Retry-Num": "1"}) is True
+    analyst.on_slack_event(_ev(), {})
+    analyst.on_slack_event(_ev(), {})  # same event_id redelivered
+    assert len(rec.invokes) == 1
+
+
+def test_dms_count_but_other_events_pass_through(rec):
+    dm = {"type": "event_callback", "event_id": "Ev9", "event": {"type": "message", "channel_type": "im", "user": "UCLAYTON",
+                                                                  "channel": "D1", "ts": "2.2", "text": "help"}}
+    assert analyst.on_slack_event(dm, {}) is True and len(rec.invokes) == 1
+    reaction = {"type": "event_callback", "event": {"type": "reaction_added", "user": "UCLAYTON"}}
+    assert analyst.on_slack_event(reaction, {}) is False
+
+
+def test_clean_strips_mentions():
+    assert analyst.clean("<@U0ABC123> give me bets") == "give me bets"
