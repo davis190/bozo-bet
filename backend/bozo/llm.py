@@ -267,8 +267,9 @@ def extract_slip(image_bytes, fmt, legs, model=None, fallback=True):
     schema = {
         "type": "object",
         "properties": {
-            "totalOdds": {"type": ["integer", "null"]},
-            "wager": {"type": ["number", "null"]},
+            "totalOdds": {"type": ["integer", "null"], "description": "The whole ticket's American odds, printed in the header beside "
+                          "'Parlay (N Picks)' (e.g. +1689)"},
+            "wager": {"type": ["number", "null"], "description": "The stake in dollars (e.g. 10.00), never an odds number"},
             "toWin": {"type": ["number", "null"], "description": "Total payout (stake + profit) if shown"},
             "legs": {"type": "array", "items": {"type": "object", "properties": {
                 "playerId": {"type": ["string", "null"], "description": "id of the submitted leg this ticket line matches"},
@@ -311,13 +312,17 @@ def _game_key(g):
 
 
 def vet_sgp_groups(result):
-    """The model sometimes calls neighbouring lines a same-game parlay. Check it in code:
+    """The model sometimes calls neighbouring lines a same-game parlay, or puts a group's price on one line. Check it in code:
     - every line in a group must be from the same game (when the ticket says which game);
-    - if each line's own printed price multiplies out to the ticket's total, there is no grouped price at all.
+    - if each line's own printed price multiplies out to the ticket's total, there is no grouped price at all;
+    - lines from one game with ONE printed price among them are one same-game parlay at that price (the ticket prints
+      the group price once, beside any one of its lines), never that line's own price;
+    - then the groups and remaining line prices must multiply out to the ticket total: result["oddsCheck"] says if they do.
     A dropped group's lines get back the price printed beside them."""
     lines = result.get("legs") or []
     by_id = {l.get("playerId"): l for l in lines if l.get("playerId")}
-    printed = [l.get("printedOdds") if l.get("printedOdds") is not None else l.get("odds") for l in lines]
+    price = lambda l: l.get("printedOdds") if l.get("printedOdds") is not None else l.get("odds")
+    printed = [price(l) for l in lines]
     total = result.get("totalOdds")
     straight = odds.parlay_decimal(printed) if lines and total is not None else None
     no_sgp = straight is not None and abs(straight / odds.to_decimal(total) - 1) < 0.03
@@ -332,7 +337,29 @@ def vet_sgp_groups(result):
                     line["odds"] = line.get("printedOdds")
             continue
         keep.append(g)
+    if not no_sgp:
+        by_game = {}
+        for l in lines:
+            if l.get("playerId") and _game_key(l.get("game")):
+                by_game.setdefault(_game_key(l["game"]), []).append(l)
+        for ls in by_game.values():
+            prices = [price(l) for l in ls if price(l) is not None]
+            if len(ls) < 2 or len(prices) != 1:
+                continue
+            ids = [l["playerId"] for l in ls]
+            group = {"playerIds": ids, "odds": prices[0]}
+            if group not in keep:
+                log.info("rebuilt sgp group from the ticket's games: %s", group)
+            keep = [g for g in keep if not set(g.get("playerIds") or []) & set(ids)] + [group]
+            for l in ls:
+                l["odds"] = None  # a group price is never one line's price
     result["sgpGroups"] = keep
+    grouped = {pid for g in keep for pid in g.get("playerIds") or []}
+    parts = [g["odds"] for g in keep] + [l.get("odds") for l in lines if l.get("playerId") not in grouped]
+    computed = odds.parlay_decimal(parts) if parts else None
+    if computed is not None and total is not None:
+        result["oddsCheck"] = {"computed": odds.to_american(computed), "ticket": total,
+                               "ok": abs(computed / odds.to_decimal(total) - 1) < 0.03}
     return result
 
 

@@ -232,3 +232,27 @@ def test_qb_prop_follows_the_expected_starter(monkeypatch):
     d["qbs"]["PIT"] = {"change": True}
     seen.clear(); analyst._leader_props(d, "NFL")
     assert seen == []  # can't name the starter: no QB prop at all
+
+
+def test_log_a_bug_goes_to_feedback_for_anyone(rec):
+    ev = _ev(user="USOMEONE", text="<@UBOT> log a bug. Same game parlays have to be the same game")
+    assert analyst.on_slack_event(ev, {})
+    assert len(rec.invokes) == 1 and not rec.posts  # no invite-only brush-off: filing bugs is open to everyone
+    import json as _j
+    body = _j.loads(rec.invokes[0]["Payload"])
+    assert body["kind"] == "feedback" and body["threadTs"] is None
+
+
+def test_file_feedback_reports_the_real_id_or_the_failure(monkeypatch):
+    monkeypatch.setattr(analyst.slack, "_bot_token", lambda: "x")
+    monkeypatch.setattr(analyst.apphub_feedback, "slack_context", lambda *a, **k: ({"channel": "C1", "messages": []}, [("s.png", b"1", "image/png")]))
+    got = {}
+    monkeypatch.setattr(analyst.apphub_feedback, "log", lambda **kw: got.update(kw) or "FB-ABC123")
+    out = analyst.file_feedback({"channel": "C1", "ts": "1.1", "user": "U1", "text": "<@UBOT> log a bug: SGP leg in the wrong game"})
+    assert "FB-ABC123" in out and "1 file" in out and got["text"] == "SGP leg in the wrong game" and got["app"] == "bozobet"
+
+    def boom(**kw):
+        raise RuntimeError("AccessDenied")
+    monkeypatch.setattr(analyst.apphub_feedback, "log", boom)
+    monkeypatch.setattr(analyst.slack, "ops_error", lambda *a, **k: None)
+    assert "couldn't log" in analyst.file_feedback({"channel": "C1", "ts": "1.1", "user": "U1", "text": "log a bug: x"})

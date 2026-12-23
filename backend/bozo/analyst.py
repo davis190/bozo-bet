@@ -17,14 +17,14 @@ from datetime import datetime
 
 import boto3
 
-from . import db, games, llm, matchup, odds, slack
+from . import apphub_feedback, db, games, llm, matchup, odds, slack
 from .util import TZ, now_iso, today_ct
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
 
 FN = os.environ.get("ANALYST_FN", "bozo-bet-analyst")
-ASKS = ["picks", "game", "why", "prop", "parlay", "sgp", "confirm", "help", "chat"]
+ASKS = ["bug", "picks", "game", "why", "prop", "parlay", "sgp", "confirm", "help", "chat"]
 
 HELP = ("I'm the Bozo analyst (invite-only while I'm tuned). Try:\n"
         "• `give me some solid bets for the NFL slate Sunday`\n"
@@ -71,6 +71,12 @@ def on_slack_event(payload, headers):
         return True  # first delivery already handed off; Slack retries only because it wanted a faster 200
     thread = e.get("thread_ts") or e.get("ts")
     settings = db.get_settings()
+    if apphub_feedback.is_log_request(e.get("text") or ""):
+        # "@bozo-bet log a bug …": anyone in the workspace may file one, not just analyst users
+        if db.claim_event(payload.get("event_id") or f"{e['channel']}#{e['ts']}"):
+            _handoff({"kind": "feedback", "channel": e["channel"], "user": e["user"], "team": payload.get("team_id"),
+                      "text": e.get("text") or "", "ts": e["ts"], "threadTs": e.get("thread_ts")}, e["channel"], thread, settings)
+        return True
     if e["user"] not in allowed_users(settings):
         if db.claim_event(f"deny#{e['user']}#{today_ct()}"):  # one brush-off + one ops note per person per day
             slack.post(e["channel"], ":lock: The analyst is invite-only while it's being tuned.", thread_ts=thread)
@@ -79,15 +85,37 @@ def on_slack_event(payload, headers):
         return True
     if not db.claim_event(payload.get("event_id") or f"{e['channel']}#{e['ts']}"):
         return True
+    _handoff({"channel": e["channel"], "user": e["user"], "team": payload.get("team_id"), "text": e.get("text") or "",
+              "ts": e["ts"], "threadTs": thread}, e["channel"], thread, settings)
+    return True
+
+
+def _handoff(body, channel, thread, settings):
     try:
-        boto3.client("lambda").invoke(FunctionName=FN, InvocationType="Event", Payload=json.dumps(
-            {"channel": e["channel"], "user": e["user"], "team": payload.get("team_id"), "text": e.get("text") or "",
-             "ts": e["ts"], "threadTs": thread}).encode())
+        boto3.client("lambda").invoke(FunctionName=FN, InvocationType="Event", Payload=json.dumps(body).encode())
     except Exception as err:
         log.exception("couldn't start analyst")
-        slack.post(e["channel"], ":warning: Couldn't start the analyst. Check #ops.", thread_ts=thread)
+        slack.post(channel, ":warning: Couldn't start the analyst. Check #ops.", thread_ts=thread)
         slack.ops_error("analyst handoff", err, settings)
-    return True
+
+
+def file_feedback(event):
+    """Write the bug/idea to App Hub with the Slack thread (and its screenshots) as context. -> the reply to post."""
+    text = apphub_feedback.request_text(event.get("text") or "") or clean(event.get("text"))
+    try:
+        ctx, files = apphub_feedback.slack_context(slack._bot_token(), event["channel"], ts=event["ts"], thread_ts=event.get("threadTs"))
+    except Exception:
+        log.exception("feedback context failed")  # still file it: the words are what matter most
+        ctx, files = {"channel": event["channel"], "ts": event["ts"]}, []
+    try:
+        fid = apphub_feedback.log(app="bozobet", text=text, source="slack", context=ctx, files=files,
+                                  reporter={"slack": event.get("user"), **({"slack_team": event["team"]} if event.get("team") else {})})
+    except Exception as err:
+        log.exception("feedback log failed")
+        slack.ops_error("feedback log", err)
+        return ":warning: I couldn't log that (the App Hub feedback write failed). Nothing was saved; ops has the error."
+    shots = f" with {len(files)} file{'s' if len(files) != 1 else ''}" if files else ""
+    return f":memo: Logged *{fid}*{shots}: _{text[:300]}_"
 
 
 # ---------------------------------------------------------------- routing (Haiku)
@@ -95,7 +123,7 @@ ROUTE_SCHEMA = {
     "type": "object",
     "properties": {
         "ask": {"type": "string", "enum": ASKS, "description":
-                "picks = best bets across a slate; game = deep dive on specific game(s) when they want everything on it; why = ONE question about a line or bet (why is X only -2.5? what are we basing that on? did we factor in Y?); prop = a player stat (player null when they ask about props in general, e.g. 'any props you like?'); parlay = multi-game parlay; "
+                "picks = best bets across a slate; game = deep dive on specific game(s) when they want everything on it; bug = they want a bug/idea/feature request logged or filed; why = ONE question about a line or bet (why is X only -2.5? what are we basing that on? did we factor in Y?); prop = a player stat (player null when they ask about props in general, e.g. 'any props you like?'); parlay = multi-game parlay; "
                 "sgp = same-game parlay; confirm = they give a line/price to check against something already discussed or named; "
                 "help = what can you do; chat = anything else"},
         "sport": {"type": ["string", "null"], "enum": list(games.LEAGUES) + [None]},
@@ -112,7 +140,8 @@ ROUTE_SCHEMA = {
         "side": {"type": ["string", "null"], "enum": ["over", "under", None]},
         "legs": {"type": ["integer", "null"]},
         "count": {"type": ["integer", "null"], "description": "how many picks they want"},
-        "reply": {"type": ["string", "null"], "description": "chat only: a short friendly reply"},
+        "reply": {"type": ["string", "null"], "description": "chat only: a short friendly reply. Never claim to have done anything "
+                  "(logged, filed, saved, placed, flagged for the team): you can't, only code can."},
         "claim": {"type": ["string", "null"], "description": "Their own reasoning or question about the bet, restated plainly "
                   "(e.g. 'CAR faces a backup QB who played badly last week'). Null when they only give a bet/line/price."},
     },
@@ -838,10 +867,17 @@ def handler(event, context):
     llm.CALLER.set({"slack_user": event.get("user"), "slack_team": event.get("team")})
     apphub_usage.event(app="bozobet", action="slack_message", slack_user=event.get("user"), slack_team=event.get("team"))
     text = clean(event.get("text"))
+    if event.get("kind") == "feedback":
+        slack.post(ch, file_feedback(event), thread_ts=thread)
+        return
     ctx = db.get_analyst_thread(ch, thread) or {}
     try:
         req = route(text, ctx) if text else {"ask": "help"}
         log.info("analyst request %s", req)
+        if req.get("ask") == "bug":  # "can you file this?" phrasings the regex doesn't catch
+            slack.post(ch, file_feedback({**event, "threadTs": event.get("threadTs") if event.get("threadTs") != event["ts"] else None}),
+                       thread_ts=thread)
+            return
         if req.get("ask") in ("picks", "game", "why", "parlay", "sgp"):
             slack.post(ch, ":mag: Pulling lines, injuries and form…", thread_ts=thread)
         messages, ctx = answer(text, req, ctx)

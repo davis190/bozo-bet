@@ -631,6 +631,32 @@ def test_slip_sgp_groups_across_games_or_that_multiply_out_are_dropped():
     assert llm.vet_sgp_groups(real)["sgpGroups"] == [{"playerIds": ["b", "c"], "odds": 250}]
 
 
+def test_slip_group_price_on_one_line_becomes_that_games_sgp():
+    """2026-12-25 ticket: two 3-leg SGPs (+390, +265 = +1689). The reader put +265 on Casey's line and made up -106."""
+    from bozo import llm
+    gb, buf = "GB Packers @ CHI Bears", "BUF Bills @ DEN Broncos"
+    res = {"totalOdds": 1689, "legs": [
+        {"playerId": "devan", "odds": None, "printedOdds": None, "game": gb},
+        {"playerId": "kurtz", "odds": None, "printedOdds": 390, "game": gb},
+        {"playerId": "joe", "odds": None, "printedOdds": None, "game": gb},
+        {"playerId": "casey", "odds": 265, "printedOdds": 265, "game": buf},
+        {"playerId": "clayton", "odds": None, "printedOdds": None, "game": buf},
+        {"playerId": "chester", "odds": None, "printedOdds": None, "game": buf}],
+        "sgpGroups": [{"playerIds": ["devan", "kurtz", "joe"], "odds": 390}, {"playerIds": ["clayton", "chester"], "odds": -106}]}
+    out = llm.vet_sgp_groups(res)
+    assert sorted((tuple(g["playerIds"]), g["odds"]) for g in out["sgpGroups"]) == [
+        (("casey", "clayton", "chester"), 265), (("devan", "kurtz", "joe"), 390)]
+    assert all(l["odds"] is None for l in out["legs"])  # nobody's leg carries a group price
+    assert out["oddsCheck"] == {"computed": 1689, "ticket": 1689, "ok": True}
+
+
+def test_slip_odds_check_flags_a_ticket_that_does_not_multiply_out():
+    from bozo import llm
+    res = {"totalOdds": 1689, "legs": [{"playerId": "a", "odds": 390, "printedOdds": 390, "game": "A @ B"},
+                                       {"playerId": "b", "odds": 150, "printedOdds": 150, "game": "C @ D"}], "sgpGroups": []}
+    assert llm.vet_sgp_groups(res)["oddsCheck"]["ok"] is False
+
+
 def test_an_alt_spread_tracks_the_next_game_not_next_weeks_with_a_closer_market(monkeypatch):
     from datetime import datetime, timezone
 

@@ -329,6 +329,8 @@ interface SlipResult {
   totalOdds?: number | null; wager?: number | null; toWin?: number | null; confidence: number;
   legs: { playerId?: string | null; ticketText: string; odds?: number | null; legText?: string | null }[];
   sgpGroups?: { playerIds: string[]; odds: number }[];
+  /** The groups' prices × the other lines' prices, against the ticket's total (from the server) */
+  oddsCheck?: { computed: number; ticket: number; ok: boolean };
 }
 
 function SlipPanel({ bet, run, onChange }: { bet: Bet; run: ReturnType<typeof useToast>["run"]; onChange: () => Promise<void> }) {
@@ -382,7 +384,7 @@ function SlipPanel({ bet, run, onChange }: { bet: Bet; run: ReturnType<typeof us
           <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
         </label>
         {preview && <img src={preview} alt="Slip preview" className="rounded-xl w-full max-h-72 object-contain bg-surface-2" />}
-        {res && <SlipLegs res={res} players={players} />}
+        {res && <SlipLegs res={res} players={players} onUseComputed={(o) => setTotals({ ...totals, totalOdds: String(o) })} />}
         {res && <SlipChanges res={res} bet={bet} players={players} skip={skip} setSkip={setSkip} />}
         <div className="grid grid-cols-3 gap-2">
           <Field label="Total odds"><input className="input font-mono" placeholder={String(bet.computedOdds ?? "")} value={totals.totalOdds} onChange={(e) => setTotals({ ...totals, totalOdds: e.target.value })} /></Field>
@@ -424,12 +426,21 @@ function SlipChanges({ res, bet, players, skip, setSkip }: {
 }
 
 /** What the slip reader saw, one row per ticket line. Same-game groups are bracketed with their one combined price. */
-function SlipLegs({ res, players }: { res: SlipResult; players: Record<string, Player> }) {
+function SlipLegs({ res, players, onUseComputed }: { res: SlipResult; players: Record<string, Player>; onUseComputed: (odds: number) => void }) {
   const groupOf = (pid?: string | null) => (res.sgpGroups ?? []).findIndex((g) => !!pid && g.playerIds.includes(pid));
   const seen = new Set<number>();
   return (
     <div className="grid gap-2 min-w-0">
       <div className="text-xs text-muted">Read with {(res.confidence * 100).toFixed(0)}% confidence. Check it against the photo.</div>
+      {res.oddsCheck && (
+        <div className={`text-xs font-semibold ${res.oddsCheck.ok ? "text-muted" : ""}`} style={res.oddsCheck.ok ? undefined : { color: "var(--warning)" }}>
+          {res.oddsCheck.ok
+            ? `✓ Prices multiply out to the ticket's ${fmtOdds(res.oddsCheck.ticket)}`
+            : <>⚠️ These prices multiply to {fmtOdds(res.oddsCheck.computed)}, but the ticket total was read as {fmtOdds(res.oddsCheck.ticket)}.
+                Check the photo.{" "}
+                <button className="underline" onClick={() => onUseComputed(res.oddsCheck!.computed)}>Use {fmtOdds(res.oddsCheck.computed)}</button></>}
+        </div>
+      )}
       {res.legs.map((l, i) => {
         const g = groupOf(l.playerId);
         const firstOfGroup = g >= 0 && !seen.has(g);
