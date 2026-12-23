@@ -345,7 +345,11 @@ def admin_reload(req):
 @route("POST", "/public/slack/events")
 def slack_events(req):
     """Slack Events API: reactions on leg posts, and @mentions/DMs for the analyst. Signed by Slack, so no login."""
-    if not reactions.verify(req.headers, req.raw):
+    ok = reactions.verify(req.headers, req.raw)
+    e = req.body.get("event") or {}
+    log.info("slack event %s/%s channel_type=%s user=%s signed=%s retry=%s", req.body.get("type"), e.get("type"), e.get("channel_type"),
+             e.get("user"), ok, {k.lower(): v for k, v in req.headers.items()}.get("x-slack-retry-num"))
+    if not ok:
         raise ApiError(401, "bad signature")
     if req.body.get("type") == "event_callback" and analyst.on_slack_event(req.body, req.headers):
         return {"ok": True}
