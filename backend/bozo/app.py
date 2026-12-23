@@ -537,6 +537,19 @@ def admin_reroll(req):
 
 
 # ---------------- dispatch ----------------
+# App Hub Activity: these routes count as an action by the signed-in person (name only, never content)
+WEB_ACTIONS = {"submit_my_leg": "leg_submit", "vote": "vote", "parse_leg": "leg_parse", "update_profile": "profile_update",
+               "admin_create_bet": "bet_create", "admin_lock": "bet_lock", "admin_settle": "bet_settle"}
+
+
+def _activity(name, user):
+    action = WEB_ACTIONS.get(name)
+    if action and user and user.get("email"):
+        from . import apphub_usage
+
+        apphub_usage.event(app="bozobet", action=action, email=user["email"])
+
+
 def handler(event, context):
     method = event.get("requestContext", {}).get("http", {}).get("method", "GET")
     path = event.get("rawPath", "/")
@@ -546,7 +559,10 @@ def handler(event, context):
             if m == method and match:
                 user = auth.resolve(event)
                 auth.require(user, role)
-                return response(200, fn(Req(event, user, match.groupdict())))
+                llm.CALLER.set({"email": user.get("email")} if user and user.get("email") else None)
+                out = response(200, fn(Req(event, user, match.groupdict())))
+                _activity(fn.__name__, user)
+                return out
         raise ApiError(404, f"No route {method} {path}")
     except ApiError as e:
         return response(e.status, {"error": e.message})

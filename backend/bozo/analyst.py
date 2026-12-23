@@ -66,7 +66,8 @@ def on_slack_event(payload, headers):
         return True
     try:
         boto3.client("lambda").invoke(FunctionName=FN, InvocationType="Event", Payload=json.dumps(
-            {"channel": e["channel"], "user": e["user"], "text": e.get("text") or "", "ts": e["ts"], "threadTs": thread}).encode())
+            {"channel": e["channel"], "user": e["user"], "team": payload.get("team_id"), "text": e.get("text") or "",
+             "ts": e["ts"], "threadTs": thread}).encode())
     except Exception as err:
         log.exception("couldn't start analyst")
         slack.post(e["channel"], ":warning: Couldn't start the analyst. Check #ops.", thread_ts=thread)
@@ -588,6 +589,10 @@ def clean(text):
 
 def handler(event, context):
     ch, thread = event["channel"], event.get("threadTs") or event["ts"]
+    from . import apphub_usage
+
+    llm.CALLER.set({"slack_user": event.get("user"), "slack_team": event.get("team")})
+    apphub_usage.event(app="bozobet", action="slack_message", slack_user=event.get("user"), slack_team=event.get("team"))
     text = clean(event.get("text"))
     ctx = db.get_analyst_thread(ch, thread) or {}
     try:

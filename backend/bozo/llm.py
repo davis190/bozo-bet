@@ -3,10 +3,12 @@
 Each task routes to its own model so cheap models handle cheap jobs. Defaults are the eval winners
 (see evals/); override per task with the LLM_MODELS env var, e.g. '{"parse": "us.amazon.nova-micro-v1:0"}'.
 """
+import contextvars
 import json
 import logging
 import os
 import re
+import time
 
 import boto3
 from botocore.config import Config
@@ -52,11 +54,34 @@ def client():
     return _client
 
 
+# App Hub LLM usage: who is asking (set per request/event) and for which task. Token counts only, never content.
+CALLER = contextvars.ContextVar("apphub_caller", default=None)   # {"email": …} or {"slack_user": …, "slack_team": …}
+_TASK = contextvars.ContextVar("apphub_task", default=None)
+
+
+def _hub(model, resp, ok, t0):
+    try:
+        from . import apphub_usage
+
+        who = CALLER.get() or {}
+        apphub_usage.report(app="bozobet", model=model, tokens=apphub_usage.tokens_from(resp or {}),
+                            email=who.get("email"), slack_user=who.get("slack_user"), slack_team=who.get("slack_team"),
+                            feature=_TASK.get(), ok=ok, latency_ms=int((time.monotonic() - t0) * 1000))
+    except Exception:
+        log.debug("apphub usage skipped")
+
+
 def _converse(**kwargs):
+    t0 = time.monotonic()
     try:
         resp = client().converse(**kwargs)
     except client().exceptions.AccessDeniedException as e:
+        _hub(kwargs["modelId"], None, False, t0)
         raise ApiError(503, f"Bedrock model unavailable: {e}") from e
+    except Exception:
+        _hub(kwargs["modelId"], None, False, t0)
+        raise
+    _hub(kwargs["modelId"], resp, True, t0)
     if usage_hook:
         usage_hook(kwargs["modelId"], resp.get("usage", {}), resp.get("metrics", {}).get("latencyMs"))
     return resp
@@ -72,6 +97,14 @@ def _tool_input(resp):
 def structured(system, content, schema, model=None, max_tokens=2000, task="parse"):
     """Force a single tool call so the answer always parses. `content` is a str or Converse content blocks.
     With no explicit model, a failing primary model falls back to MODELS['<task>_fallback'] if one exists."""
+    tok = _TASK.set(task)
+    try:
+        return _structured_task(system, content, schema, model, max_tokens, task)
+    finally:
+        _TASK.reset(tok)
+
+
+def _structured_task(system, content, schema, model, max_tokens, task):
     if model is None:
         fallback = MODELS.get(f"{task}_fallback")
         try:
@@ -149,6 +182,14 @@ def _validate(value, schema, path="$"):
 
 
 def text(system, prompt, model=None, max_tokens=800, task="writer"):
+    tok = _TASK.set(task)
+    try:
+        return _text(system, prompt, model, max_tokens, task)
+    finally:
+        _TASK.reset(tok)
+
+
+def _text(system, prompt, model, max_tokens, task):
     resp = _converse(modelId=model or MODELS[task], system=[{"text": system}],
                      messages=[{"role": "user", "content": [{"text": prompt}]}], inferenceConfig={"maxTokens": max_tokens})
     return "".join(b.get("text", "") for b in resp["output"]["message"]["content"]).strip()

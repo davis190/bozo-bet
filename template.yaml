@@ -101,12 +101,40 @@ Resources:
   UserPool:
     Type: AWS::Cognito::UserPool
     Properties:
+      LambdaConfig: { PreTokenGeneration: !GetAtt SignInActivityFunction.Arn }
       UserPoolName: bozo-bet
       UsernameAttributes: [email]
       AutoVerifiedAttributes: [email]
       Schema:
         - { Name: email, AttributeDataType: String, Mutable: true, Required: true }
         - { Name: name, AttributeDataType: String, Mutable: true }
+
+  # App Hub Activity: sign-in → "login", token refresh → "session" (email + app id only). Never blocks a sign-in.
+  SignInActivityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub bozo-bet-signin-activity
+      Handler: bozo.apphub_signin.handler
+      MemorySize: 256
+      Timeout: 4
+      CodeUri: backend/
+      Environment: { Variables: { APPHUB_APP: bozobet } }
+      Policies:
+        - Statement:      # App Hub usage + activity events: names and counts, never content
+            - Effect: Allow
+              Action: events:PutEvents
+              Resource: !Sub arn:aws:events:${AWS::Region}:*:event-bus/apphub-usage
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/apphub/usage_bus
+
+  SignInActivityPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt SignInActivityFunction.Arn
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt UserPool.Arn
 
   GoogleIdp:
     Type: AWS::Cognito::UserPoolIdentityProvider
@@ -176,6 +204,13 @@ Resources:
       CodeUri: backend/
       Handler: bozo.app.handler
       Policies:
+        - Statement:      # App Hub usage + activity events: names and counts, never content
+            - Effect: Allow
+              Action: events:PutEvents
+              Resource: !Sub arn:aws:events:${AWS::Region}:*:event-bus/apphub-usage
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/apphub/usage_bus
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - S3CrudPolicy: { BucketName: !Ref SlipBucket }
         - Statement:
@@ -223,6 +258,13 @@ Resources:
       Handler: bozo.pseudo.handler
       Timeout: 120
       Policies:
+        - Statement:      # App Hub usage + activity events: names and counts, never content
+            - Effect: Allow
+              Action: events:PutEvents
+              Resource: !Sub arn:aws:events:${AWS::Region}:*:event-bus/apphub-usage
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/apphub/usage_bus
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - Statement:
             - Effect: Allow
@@ -250,6 +292,13 @@ Resources:
           TRACKER_ARN: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:bozo-bet-tracker"
           SCHEDULER_ROLE_ARN: !GetAtt SchedulerRole.Arn
       Policies:
+        - Statement:      # App Hub usage + activity events: names and counts, never content
+            - Effect: Allow
+              Action: events:PutEvents
+              Resource: !Sub arn:aws:events:${AWS::Region}:*:event-bus/apphub-usage
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/apphub/usage_bus
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - Statement:
             - Effect: Allow
@@ -276,6 +325,13 @@ Resources:
       Handler: bozo.scouting.handler
       Timeout: 300
       Policies:
+        - Statement:      # App Hub usage + activity events: names and counts, never content
+            - Effect: Allow
+              Action: events:PutEvents
+              Resource: !Sub arn:aws:events:${AWS::Region}:*:event-bus/apphub-usage
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/apphub/usage_bus
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - Statement:
             - Effect: Allow
@@ -294,6 +350,13 @@ Resources:
       Timeout: 300
       MemorySize: 1024
       Policies:
+        - Statement:      # App Hub usage + activity events: names and counts, never content
+            - Effect: Allow
+              Action: events:PutEvents
+              Resource: !Sub arn:aws:events:${AWS::Region}:*:event-bus/apphub-usage
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/apphub/usage_bus
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - Statement:
             - Effect: Allow
