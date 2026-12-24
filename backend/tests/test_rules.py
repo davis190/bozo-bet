@@ -226,7 +226,7 @@ def test_tracker_normalize_fixes_known_mismatches():
     assert normalize({**f, "kind": "player_stat", "stats": ["passing.TD", "rushing.TD"]}, "Jordan Love 1.5 TD O")["stats"] == ["passing.TD"]
     assert normalize({**f, "kind": "player_stat", "stats": ["rushing.TD", "receiving.TD"]}, "J Allen anytime TD")["stats"] == ["rushing.TD", "receiving.TD"]
     assert normalize({**f, "kind": "moneyline", "league": "soccer/eng.1"}, "Arsenal ML v Brentford")["drawLoses"] is True
-    for unsupported in ("Bo Nix 145+ pass yds 1st half", "Liverpool Arsenal both teams to score", "Brewers/cubs total runs even", "Crystal Palace or Tie"):
+    for unsupported in ("Liverpool Arsenal both teams to score", "Brewers/cubs total runs even", "Crystal Palace or Tie"):
         assert normalize({**f, "kind": "player_stat"}, unsupported)["found"] is False, unsupported
 
 
@@ -719,3 +719,79 @@ def test_ballot_spells_out_the_result_and_rejects_invented_numbers(fake, monkeyp
     assert den["headline"] == "Won by 2, needed 4"
     # the other card's facts have no 2, 4 or 102, but the checker calls it a joke ("1 job") and lets it through
     assert next(b for b in ballot if b["playerId"] == "p3")["headline"] == "Won by 2, needed 4"
+
+
+def test_tracker_first_half_is_tracked_not_unsupported():
+    from bozo.tracker import normalize
+    f = {"found": True, "eventId": "1", "league": "football/nfl"}
+    s = normalize({**f, "kind": "player_stat", "line": 29.5}, "Tetairoa McMillan O 29.5 First Half Rec Yds - Yes")
+    assert s["found"] and s["segment"] == "1H" and s["direction"] == "over"
+    assert normalize({**f, "kind": "game_total", "line": 23.5}, "BUF / DEN 1H Under 23.5")["segment"] == "1H"
+    assert normalize({**f, "kind": "spread", "team": "BUF", "line": -3.5}, "Bills 1st quarter -3.5")["segment"] == "1Q"
+    assert "segment" not in normalize({**f, "kind": "moneyline", "team": "BUF", "segment": "1H"}, "Bills ML")  # text decides
+    # player props by half only where there's play-by-play we trust
+    assert normalize({**f, "league": "basketball/nba", "kind": "player_stat"}, "Jokic 1H O 14.5 pts")["found"] is False
+    assert normalize({**f, "league": "hockey/nhl", "kind": "game_total"}, "Stars/Jets 1st half O 2.5")["found"] is False
+    assert normalize({**f, "league": "baseball/mlb", "kind": "game_total"}, "Cubs/Brewers F5 O 4.5")["segment"] == "F5"
+    assert normalize({**f, "kind": "game_total"}, "Bills halftime/fulltime")["found"] is False
+
+
+def _half(state, period, clock, lines, detail="", league="football/nfl"):
+    return {"league": league, "id": "1", "state": state, "period": period, "clock": clock, "detail": detail,
+            "teams": [{"abbr": a, "score": sum(v)} for a, v in lines.items()], "players": {"Tetairoa McMillan": {"_team": "CAR"}},
+            "linescores": lines, "scoringPlays": [(1, "CAR", "TD"), (3, "CAR", "TD"), (2, "CIN", "FG")]}
+
+
+def test_tracker_grades_first_half_from_linescores():
+    from bozo import games
+    from bozo.tracker import evaluate
+    final = _half("post", 4, "0:00", {"CAR": [14, 17, 7, 7], "CIN": [7, 6, 0, 7]})
+    h = games.segment(final, "1H")
+    assert [t["score"] for t in h["teams"]] == [31, 13]
+    assert evaluate({"kind": "spread", "team": "CIN", "line": 10.5}, h)["result"] == "L"
+    assert evaluate({"kind": "game_total", "line": 43.5, "direction": "over"}, h)["result"] == "W"
+    assert evaluate({"kind": "team_stat", "team": "CAR", "stat": "TD", "line": 1.5, "direction": "over"}, h)["result"] == "L"
+    assert evaluate({"kind": "game_total", "line": 12.5, "direction": "under"}, games.segment(final, "1Q"))["result"] == "L"
+    # settles at halftime; mid-second-quarter it's live with half the half to go
+    assert games.segment(_half("in", 2, "0:00", {"CAR": [14, 3], "CIN": [7, 0]}, "Halftime"), "1H")["state"] == "post"
+    mid = games.segment(_half("in", 2, "7:30", {"CAR": [14, 3], "CIN": [7, 0]}), "1H")
+    assert mid["state"] == "in" and mid["elapsed"] == 0.75
+    assert games.segment(_half("in", 3, "14:00", {"CAR": [14, 3, 0], "CIN": [7, 0, 0]}), "1H")["state"] == "post"
+    # college basketball halves are one period; soccer's first half ends at the break
+    assert games.segment(_half("in", 2, "19:00", {"A": [30, 2], "B": [25, 0]}, league="basketball/mens-college-basketball"), "1H")["state"] == "post"
+    assert games.segment(_half("in", 1, "45:00", {"A": [1], "B": [0]}, "Halftime", league="soccer/eng.1"), "1H")["state"] == "post"
+    assert games.segment(final, "1P") is None
+
+
+def test_play_stats_reads_text_not_espn_yardage(monkeypatch):
+    from bozo import games
+    from bozo.tracker import evaluate
+
+    def play(period, kind, text, **roles):
+        return {"period": {"number": period}, "type": {"text": kind}, "text": text, "statYardage": 999,
+                "participants": [{"type": r, "athlete": {"$ref": f"http://x/athletes/{i}?lang=en"}} for r, i in roles.items()]}
+    items = [
+        play(1, "Passing Touchdown", "B.Young pass deep left to T.McMillan for 56 yards, TOUCHDOWN. TWO-POINT CONVERSION ATTEMPT. B.Young pass to X is intercepted.", passer="1", receiver="2"),
+        play(1, "Pass Reception", "B.Young pass deep left to T.McMillan to CIN 43 for 19 yards (J.Newton). PENALTY on CIN-D.Lawrence, Roughing the Passer, 15 yards.", passer="1", receiver="2"),
+        play(2, "Penalty", "B.Young pass short to T.McMillan for 30 yards. PENALTY on CAR-X, Holding, 10 yards - No Play.", passer="1", receiver="2"),
+        play(2, "Pass Incompletion", "B.Young pass to T.McMillan for 12 yards. Cincinnati challenged, and the play was REVERSED. B.Young pass incomplete to T.McMillan.", passer="1", receiver="2"),
+        play(2, "Fumble Recovery (Opponent)", "B.Young pass short to T.McMillan to CAR 40 for 4 yards. FUMBLES, RECOVERED by CIN-X. X for 30 yards, TOUCHDOWN.", passer="1", receiver="2"),
+        play(2, "Fumble Recovery (Own)", "B.Young FUMBLES (Aborted) at CAR 30, and recovers at CAR 30.", rusher="1"),
+        play(2, "Fumble Recovery (Own)", "C.Hubbard to CAR 30 for -5 yards. FUMBLES, and recovers at CAR 30. C.Hubbard to CAR 49 for 19 yards.", rusher="3"),
+        play(3, "Pass Reception", "B.Young pass short to T.McMillan for 44 yards.", passer="1", receiver="2"),
+    ]
+    monkeypatch.setattr(games, "_get", lambda url, ttl_key=None: {"items": items})
+    players = {"Bryce Young": {"_team": "CAR", "_id": "1"}, "Tetairoa McMillan": {"_team": "CAR", "_id": "2"},
+               "Chuba Hubbard": {"_team": "CAR", "_id": "3"}}
+    pp = games.play_stats("football/nfl", "1", players)
+    s = {"league": "football/nfl", "id": "1", "state": "post", "period": 4, "clock": "0:00", "detail": "Final",
+         "teams": [{"abbr": "CAR", "score": 0}, {"abbr": "CIN", "score": 0}], "players": players, "linescores": {}}
+    h = games.segment(s, "1H", pp)
+    mc = h["players"]["Tetairoa McMillan"]
+    assert (mc["receiving.YDS"], mc["receiving.REC"], mc["receiving.TD"]) == (56 + 19 + 4, 3, 1)
+    assert h["players"]["Bryce Young"]["passing.YDS"] == 79 and h["players"]["Bryce Young"]["rushing.CAR"] == 1
+    assert (h["players"]["Chuba Hubbard"]["rushing.YDS"], h["players"]["Chuba Hubbard"]["rushing.CAR"]) == (14, 1)
+    leg = {"kind": "player_stat", "player": "Tetairoa McMillan", "stats": ["receiving.YDS"], "line": 29.5, "direction": "over", "segment": "1H"}
+    assert evaluate(leg, h)["result"] == "W"
+    # in the box score but no first-half catches = 0, not "didn't play"
+    assert games.segment(s, "1H", {})["players"]["Tetairoa McMillan"] == {"_team": "CAR"}

@@ -50,6 +50,8 @@ SPEC_SCHEMA = {
         "line": {"type": "number", "description": "Spread from the picked team's view (e.g. -16), or the total/prop line. '2+ TDs' = 1.5, 'anytime TD' = 0.5. Moneyline: 0"},
         "direction": {"type": "string", "enum": ["over", "under"], "description": "totals and props only"},
         "drawLoses": {"type": "boolean", "description": "true for 3-way moneylines (soccer): a draw loses"},
+        "segment": {"type": "string", "enum": ["1H", "1Q", "1P", "F5"],
+                    "description": "only part of the game counts: 1H = first half, 1Q = first quarter, 1P = hockey first period, F5 = baseball first 5 innings. Omit for the full game"},
         "reason": {"type": "string"},
     },
     "required": ["found", "reason"],
@@ -83,7 +85,9 @@ For a quarterback, 'TD'/'TDs' means passing TDs unless it says rush/rushing or A
 Team nicknames/typos happen: Redskins = WSH, TEX = HOU (Texans), 'Commandos' = Commanders.
 Teams in daily sports (MLB, NBA, NHL, college basketball) play series on back-to-back days. Don't guess between them:
 put every game of that matchup in the window into candidateEventIds; code picks the one whose market odds match the bet.
-Unsupported (respond found=false, reason 'unsupported market'): first-half/quarter bets, regulation-only, both teams to score,
+Part-of-game bets (first half / 1H, first quarter / 1Q, hockey first period, baseball first 5 innings / F5): resolve them
+like the full-game bet and set segment.
+Unsupported (respond found=false, reason 'unsupported market'): halftime/fulltime doubles, regulation-only, both teams to score,
 odd/even, double chance / 'or tie', futures, tennis, golf, cricket, AFL, CFL.
 Two teams separated by '/', 'vs' or '-' with O/U means the game total.
 Stat keys by sport: {keys}
@@ -132,12 +136,16 @@ def _tool(name, args, cache):
     return {"error": f"unknown tool {name}"}
 
 
-UNSUPPORTED = re.compile(r"1st half|first half|\b1h\b|1st quarter|halftime|regulation|regular time|both teams to score|\bbtts\b|"
+UNSUPPORTED = re.compile(r"halftime|regulation|regular time|both teams to score|\bbtts\b|"
                          r"\beven\b|\bodd\b|or tie|or draw|double chance|to win (the )?(champions|league|cup|title|series|world)|"
                          r"\btop \d+|hole.?in.?one|century", re.I)
 OVER = re.compile(r"(^|[\s/(])(o|over)\s*\.?\d|\bover\b|\d\+", re.I)
 UNDER = re.compile(r"(^|[\s/(])(u|under)\s*\.?\d|\bunder\b", re.I)
 TD_WORDS = re.compile(r"\btds?\b|touchdowns?|tudd", re.I)
+SEGMENT = [("1H", re.compile(r"\b(1st|first) half\b|\b1h\b|\bh1\b", re.I)),
+           ("1Q", re.compile(r"\b(1st|first) quarter\b|\b1q\b|\bq1\b", re.I)),
+           ("1P", re.compile(r"\b(1st|first) period\b|\b1p\b|\bp1\b", re.I)),
+           ("F5", re.compile(r"\b(first|1st) (5|five) innings?\b|\bf5\b", re.I))]
 MILESTONE = re.compile(r"(?<![\d.+-])(\d+)\+(?!\d)")  # '90+ rush yds', '2+ TDs' (not odds like +150)
 
 
@@ -147,6 +155,15 @@ def normalize(spec, text):
         return spec
     if UNSUPPORTED.search(text):
         return {**spec, "found": False, "reason": f"unsupported market for auto-grading: '{UNSUPPORTED.search(text).group(0)}'"}
+    seg = next((code for code, rx in SEGMENT if rx.search(text)), None)
+    if seg:
+        spec["segment"] = seg
+    else:
+        spec.pop("segment", None)
+    if seg and spec.get("league") and not games.segment_periods(spec["league"], seg):
+        return {**spec, "found": False, "reason": f"unsupported market for auto-grading: {seg} in {spec['league']}"}
+    if seg and spec.get("kind") == "player_stat" and spec.get("league") != "football/nfl":
+        return {**spec, "found": False, "reason": f"unsupported market for auto-grading: {seg} player props are tracked for the NFL only"}
     kind = spec.get("kind")
     if not spec.get("eventId"):
         return {**spec, "found": False, "reason": spec.get("reason") or "no game chosen"}
@@ -182,6 +199,8 @@ def resolve(leg, bet_date, cache=None, model=None, after=None):
 def _market_distance(spec, leg, s):
     """How far this game's closing market is from what was bet. None = no signal."""
     kind, line, odds = spec.get("kind"), spec.get("line"), leg.get("odds")
+    if spec.get("segment"):  # the market numbers are full-game
+        return None
     if kind == "moneyline" and odds is not None and spec.get("team") in (s.get("marketML") or {}):
         a, b = odds, s["marketML"][spec["team"]]
         return abs((a if a > 0 else 10000 / -a) - (b if b > 0 else 10000 / -b))  # compare in "plus" space
@@ -197,6 +216,8 @@ def market_price(spec, s):
     """The market's current price for exactly this bet, or None. Only main lines are priced (ESPN has no alt
     lines or prop prices), so an alt spread/total or a player prop comes back None."""
     kind, line, team = spec.get("kind"), spec.get("line"), spec.get("team")
+    if spec.get("segment"):  # ESPN only has full-game prices
+        return None
     if kind == "moneyline":
         return (s.get("marketML") or {}).get(team)
     if kind == "spread" and line is not None and s.get("marketSpread") is not None and s.get("favorite"):
@@ -222,7 +243,7 @@ def estimate_price(spec, s):
     market's juice. Football/basketball only; None otherwise. Clearly an estimate, and the slip still wins."""
     sds = SPREAD_SD.get(s.get("league"))
     kind, line, team = spec.get("kind"), spec.get("line"), spec.get("team")
-    if not sds or line is None:
+    if not sds or line is None or spec.get("segment"):
         return None
     phi = lambda z: 0.5 * (1 + math.erf(z / math.sqrt(2)))
     if kind == "spread" and s.get("marketSpread") is not None and s.get("favorite"):
@@ -415,10 +436,24 @@ def _find_player(players, name):
     return hits[0] if len(hits) == 1 else None
 
 
+def view(spec, s):
+    """What the leg is graded on: the whole game, or just its first half / quarter / period / 5 innings."""
+    seg = spec.get("segment")
+    if not seg:
+        return s
+    pp = None
+    if spec.get("kind") == "player_stat" and s["state"] != "pre":
+        pp = games.play_stats(s["league"], s["id"], s["players"])
+    out = games.segment(s, seg, pp)
+    if out is None:
+        raise ValueError(f"no {seg} split for {s['league']}")
+    return out
+
+
 def evaluate(spec, s):
     """-> live dict: status, detail, progress, value, and result when final."""
     sport_family = s["league"].split("/")[0]
-    f = games.fraction_elapsed(s["league"], s.get("period"), s.get("clock"), s["state"])
+    f = s["elapsed"] if "elapsed" in s else games.fraction_elapsed(s["league"], s.get("period"), s.get("clock"), s["state"])
     state, clock = s["state"], s.get("detail") or ""
     teams = {t["abbr"]: t for t in s["teams"]}
     score = " – ".join(f"{t['abbr']} {t['score'] if t['score'] is not None else 0}" for t in s["teams"])
@@ -569,7 +604,7 @@ def run(bet_id, reason="scheduled"):
                     "updated": f"{_fmt(before)} → *{_fmt(leg['odds'])}* (market)",
                     "kept": f"kept {_fmt(before)}" + (f" (market {_fmt(leg['oddsCheck']['market'])})" if leg["oddsCheck"]["market"] is not None else " (no market price for this one)"),
                     "missing": ":warning: no odds and no market price. Set it in Admin"}[action])
-            live = evaluate(spec, summ)
+            live = evaluate(spec, view(spec, summ))
             if live["state"] == "post":
                 leg["enrichment"] = enrich.derive({"sport": (leg.get("parsed") or {}).get("sport"), **spec}, summ, live)
         except Exception as e:
