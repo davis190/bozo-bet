@@ -336,7 +336,7 @@ def choose_event(spec, leg, bet_date, cache, after=None):
             if same and g["league"] == spec["league"]:
                 ids.append(g["id"])
     ids = list(dict.fromkeys(ids))
-    if len(ids) < 2:
+    if len(ids) < 2 and not after:
         return spec
     cands = []
     for i in ids:
@@ -346,14 +346,18 @@ def choose_event(spec, leg, bet_date, cache, after=None):
             continue
         cands.append((i, games.parse_iso(s.get("start")), _market_distance(spec, leg, s)))
     cands = [c for c in cands if c[1]]
-    if len(cands) < 2:
-        return spec
     if after:
-        # A bet is on the team's next game, not one a week later: keep the games after `after` that are close to the
-        # first of them (a daily-sport series), and only let market odds choose inside that
-        later = [c for c in cands if c[1] >= after - timedelta(hours=4)] or cands
+        # A bet is on the team's next game: never one that started before the bet was made, nor one a week later.
+        # Keep the games after `after` that are close to the first of them (a daily-sport series), and only let
+        # market odds choose inside that
+        later = [c for c in cands if c[1] >= after - timedelta(hours=4)]
+        if not later:
+            return {**spec, "found": False, "reason": f"no upcoming game found: every match started before the bet "
+                                                      f"({after.astimezone(TZ):%a %b %-d %-I:%M %p})"}
         first = min(c[1] for c in later)
         cands = [c for c in later if c[1] - first <= SERIES_SPAN]
+    if not cands or (len(cands) < 2 and not after):
+        return spec
     scored = [c for c in cands if c[2] is not None]
     ref = games.parse_iso(f"{bet_date}T12:00:00-06:00")
     close = [c for c in scored if c[2] <= 12]  # within ~10 cents of what was bet (older games often lack market data)
@@ -572,12 +576,14 @@ def run(bet_id, reason="scheduled"):
         spec = leg.get("track")
         if not spec or not spec.get("found"):
             try:
-                locked = games.parse_iso(bet.get("lockedAt")) if bet.get("lockedAt") else None
-                spec = {**resolve(leg, bet["date"], cache, after=locked), "resolvedAt": now_iso()}
+                # the bet is on games after it was placed (locked); before that, after the leg was entered
+                after = games.parse_iso(bet.get("lockedAt") or leg.get("submittedAt") or "") or None
+                spec = {**resolve(leg, bet["date"], cache, after=after), "resolvedAt": now_iso(),
+                        **({"lockChecked": True} if bet.get("lockedAt") else {})}
             except ApiError as e:
                 spec = {"found": False, "reason": e.message}
             leg["track"] = spec
-        elif bet.get("lockedAt") and not spec.get("lockChecked") and (spec.get("candidateEventIds") or []):
+        elif bet.get("lockedAt") and not spec.get("lockChecked"):
             # found before the slip locked (e.g. by the odds lookup): make sure it's the next game after the lock
             try:
                 spec = {**choose_event(spec, leg, bet["date"], cache, after=games.parse_iso(bet["lockedAt"])), "lockChecked": True}

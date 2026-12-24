@@ -795,3 +795,24 @@ def test_play_stats_reads_text_not_espn_yardage(monkeypatch):
     assert evaluate(leg, h)["result"] == "W"
     # in the box score but no first-half catches = 0, not "didn't play"
     assert games.segment(s, "1H", {})["players"]["Tetairoa McMillan"] == {"_team": "CAR"}
+
+
+def test_a_bet_never_tracks_a_game_that_started_before_it(monkeypatch):
+    from datetime import datetime, timezone
+
+    from bozo import tracker
+    teams = [{"abbr": "CIN", "home": False}, {"abbr": "CAR", "home": True}]
+    pit = [{"abbr": "CAR", "home": False}, {"abbr": "PIT", "home": True}]
+    games_ = {"cin": {"start": "2026-12-20T18:00Z", "teams": teams}, "pit": {"start": "2026-12-27T18:00Z", "teams": pit}}
+    box = {"Tetairoa McMillan": {"_team": "CAR"}}
+    monkeypatch.setattr(tracker.games, "summary", lambda lg, i, cache=None: {"players": box, **games_[i]})
+    found = list(games_)
+    monkeypatch.setattr(tracker.games, "find_games", lambda *a, **k: [{"id": i, "league": "football/nfl", "teams": games_[i]["teams"]} for i in found])
+    spec = {"found": True, "league": "football/nfl", "eventId": "cin", "kind": "player_stat", "player": "Tetairoa McMillan"}
+    leg = {"text": "Tetairoa McMillan O 29.5 First Half Rec Yds"}
+    entered = datetime(2026, 12, 23, 3, 0, tzinfo=timezone.utc)
+    assert tracker.choose_event(spec, leg, "2026-12-22", {}, after=entered)["eventId"] == "pit"
+    # the agent picked last week's game and it's the only one in range: say so, don't grade a finished game
+    found = ["cin"]
+    out = tracker.choose_event(spec, leg, "2026-12-22", {}, after=entered)
+    assert out["found"] is False and "no upcoming game" in out["reason"]
